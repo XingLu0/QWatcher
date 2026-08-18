@@ -1,0 +1,377 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  background: transparent;
+}
+
+body {
+  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-size: 14px;
+}
+
+/* ---------------- 设置窗口 ---------------- */
+
+.settings {
+  min-height: 100%;
+  background: #f4f5f7;
+  color: #222;
+  padding: 20px 24px 40px;
+  overflow-y: auto;
+}
+
+.settings h1 {
+  font-size: 20px;
+  margin-bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.saved-flash {
+  font-size: 12px;
+  font-weight: normal;
+  color: #177245;
+  background: #e8f7ee;
+  border-radius: 10px;
+  padding: 2px 10px;
+  animation: flash-in 0.2s ease-out;
+}
+
+@keyframes flash-in {
+  from { opacity: 0; transform: scale(0.9); }
+  to { opacity: 1; transform: none; }
+}
+
+.card {
+  background: #fff;
+  border-radius: 10px;
+  padding: 16px;
+  margin-bottom: 14px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+}
+
+.card h2 {
+  font-size: 15px;
+  margin-bottom: 12px;
+}
+
+.card label {
+  display: block;
+  margin-bottom: 10px;
+}
+
+.card input[type="number"] {
+  width: 100px;
+  margin-left: 8px;
+  padding: 4px 6px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+}
+
+.card input[type="range"] {
+  width: 200px;
+  margin-left: 8px;
+  vertical-align: middle;
+}
+
+.card .check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings textarea {
+  width: 100%;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  padding: 8px;
+  font: inherit;
+  resize: vertical;
+}
+
+.row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  align-items: center;
+}
+
+.row.presets {
+  margin-top: -2px;
+  margin-bottom: 8px;
+}
+
+button {
+  border: 1px solid #c9cdd4;
+  background: #fff;
+  border-radius: 6px;
+  padding: 6px 14px;
+  cursor: pointer;
+  font: inherit;
+}
+
+button:hover {
+  background: #f0f2f5;
+}
+
+button.primary {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+button.primary:hover {
+  background: #2f6fe0;
+}
+
+.mini-btn {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+
+.mini-btn.active {
+  background: #3b82f6;
+  border-color: #3b82f6;
+  color: #fff;
+}
+
+.status {
+  padding: 8px 12px;
+  border-radius: 6px;
+  margin-bottom: 8px;
+}
+
+.status.ok {
+  background: #e8f7ee;
+  color: #177245;
+}
+
+.status.bad {
+  background: #fdecea;
+  color: #b3261e;
+}
+
+.hint {
+  color: #888;
+  font-size: 12px;
+  margin-top: 8px;
+  line-height: 1.6;
+}
+
+.error {
+  color: #b3261e;
+  font-size: 13px;
+  margin-top: 8px;
+}
+
+.conv-list {
+  margin-top: 10px;
+  max-height: 220px;
+  overflow-y: auto;
+  border: 1px solid #e5e7eb;
+  border-radius: 6px;
+}
+
+.conv-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-bottom: 1px solid #f0f1f3;
+  cursor: pointer;
+}
+
+.conv-item:hover {
+  background: #f7f8fa;
+}
+
+.conv-name {
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.conv-raw {
+  color: #999;
+  font-size: 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.dump {
+  margin-top: 8px;
+  font-family: Consolas, monospace;
+  font-size: 11px;
+}
+
+/* ---------------- Overlay 悬浮窗（WinKit 风格毛玻璃） ---------------- */
+
+.overlay {
+  height: 100vh;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px;
+  user-select: none;
+  font-size: var(--font-size, 14px);
+}
+
+/* 顶栏：仅解锁（可交互）时显示，可拖动。
+   固定透明度（操作 UI 不跟随不透明度设置，设置只作用于消息内容） */
+.overlay-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  background: rgba(30, 32, 40, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 10px;
+  padding: 6px 10px;
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.85);
+  cursor: move;
+  backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+}
+
+.bar-title {
+  pointer-events: none;
+}
+
+.bar-actions {
+  display: flex;
+  gap: 6px;
+}
+
+.bar-btn {
+  background: rgba(255, 255, 255, 0.12);
+  border: none;
+  border-radius: 6px;
+  color: #fff;
+  padding: 3px 10px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.bar-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.bar-btn.primary {
+  background: #3b82f6;
+}
+
+.bar-btn.primary:hover {
+  background: #2f6fe0;
+}
+
+.overlay-list {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  overflow: hidden;
+}
+
+/* 空态：也渲染为毛玻璃卡片（跟随不透明度设置，无消息时可预览透明度效果） */
+.overlay-empty {
+  opacity: var(--text-opacity, 1);
+  margin-top: 40px;
+  padding: 14px 20px;
+  text-align: center;
+  color: rgba(255, 255, 255, 0.55);
+  font-size: 0.86em;
+  background: rgba(24, 26, 34, var(--opacity, 0.85));
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
+  align-self: center;
+}
+
+/* 消息卡片：半透明毛玻璃，透明度跟随设置实时变化 */
+.msg-card {
+  background: rgba(24, 26, 34, var(--opacity, 0.85));
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: 12px;
+  padding: 9px 12px;
+  color: #e8eaed;
+  backdrop-filter: blur(16px) saturate(1.4);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  animation: slide-in 0.18s ease-out;
+}
+
+@keyframes slide-in {
+  from {
+    opacity: 0;
+    transform: translateY(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.msg-head {
+  opacity: var(--text-opacity, 1);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 4px;
+  gap: 8px;
+}
+
+.msg-chat {
+  font-weight: 600;
+  font-size: 0.93em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-time {
+  font-size: 0.79em;
+  color: rgba(255, 255, 255, 0.45);
+  flex-shrink: 0;
+}
+
+.msg-body {
+  opacity: var(--text-opacity, 1);
+  font-size: 0.93em;
+  line-height: 1.5;
+  word-break: break-all;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.msg-sender {
+  color: rgba(255, 255, 255, 0.65);
+  font-weight: 600;
+}
+
+.msg-text {
+  color: #e8eaed;
+}
+
+.overlay-count {
+  align-self: center;
+  background: rgba(24, 26, 34, var(--opacity, 0.85));
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.5);
+  border-radius: 10px;
+  padding: 2px 10px;
+  font-size: 0.79em;
+  backdrop-filter: blur(16px);
+}
