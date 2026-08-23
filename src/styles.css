@@ -26,6 +26,40 @@ body {
   overflow-y: auto;
 }
 
+/* 宽窗口下内容限宽居中，避免卡片横向拉伸（背景色仍铺满全窗） */
+.settings > * {
+  max-width: 780px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+/* 细滚动条：设置页滚动区、内部文本域与会话列表 */
+.settings::-webkit-scrollbar,
+.settings textarea::-webkit-scrollbar,
+.conv-list::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+.settings::-webkit-scrollbar-thumb,
+.settings textarea::-webkit-scrollbar-thumb,
+.conv-list::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.18);
+  border-radius: 4px;
+}
+
+.settings::-webkit-scrollbar-thumb:hover,
+.settings textarea::-webkit-scrollbar-thumb:hover,
+.conv-list::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.28);
+}
+
+.settings::-webkit-scrollbar-track,
+.settings textarea::-webkit-scrollbar-track,
+.conv-list::-webkit-scrollbar-track {
+  background: transparent;
+}
+
 .settings h1 {
   font-size: 20px;
   margin-bottom: 16px;
@@ -42,6 +76,16 @@ body {
   border-radius: 10px;
   padding: 2px 10px;
   animation: flash-in 0.2s ease-out;
+}
+
+/* 标题旁版本徽标 */
+.ver-badge {
+  font-size: 12px;
+  font-weight: normal;
+  color: #777;
+  background: #ebebee;
+  border-radius: 10px;
+  padding: 2px 10px;
 }
 
 @keyframes flash-in {
@@ -79,6 +123,12 @@ body {
   width: 200px;
   margin-left: 8px;
   vertical-align: middle;
+}
+
+/* 表单控件统一品牌色 */
+.card input[type="range"],
+.card input[type="checkbox"] {
+  accent-color: #3b82f6;
 }
 
 .card .check {
@@ -130,6 +180,13 @@ button.primary {
 
 button.primary:hover {
   background: #2f6fe0;
+}
+
+/* 键盘可达性：仅键盘聚焦时显示描边（鼠标点击不出现） */
+button:focus-visible,
+.sc-combo:focus-visible {
+  outline: 2px solid #3b82f6;
+  outline-offset: 1px;
 }
 
 .mini-btn {
@@ -250,10 +307,6 @@ button.primary:hover {
   border-color: #3b82f6;
 }
 
-.sc-combo:focus {
-  outline: none;
-}
-
 .sc-combo.recording {
   border-style: solid;
   border-color: #3b82f6;
@@ -330,24 +383,9 @@ button.primary:hover {
   overflow: hidden;
 }
 
-/* 空态：也渲染为毛玻璃卡片（跟随不透明度设置，无消息时可预览透明度效果） */
-.overlay-empty {
-  opacity: var(--text-opacity, 1);
-  margin-top: 40px;
-  padding: 14px 20px;
-  text-align: center;
-  color: rgba(255, 255, 255, 0.55);
-  font-size: 0.86em;
-  background: rgba(24, 26, 34, var(--opacity, 0.85));
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 12px;
-  backdrop-filter: blur(16px) saturate(1.4);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.6);
-  align-self: center;
-}
-
-/* 消息卡片：半透明毛玻璃，透明度跟随设置实时变化 */
+/* 消息卡片：半透明毛玻璃，透明度跟随设置实时变化。
+   FR-2（v2.3）逐条过期渐隐：剩余寿命 <450ms 时前端加 .expiring，
+   过渡完成后由 tick 从 state 移除（移除即可被 GC，无累积占用） */
 .msg-card {
   background: rgba(24, 26, 34, var(--opacity, 0.85));
   border: 1px solid rgba(255, 255, 255, 0.1);
@@ -357,11 +395,6 @@ button.primary:hover {
   backdrop-filter: blur(16px) saturate(1.4);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
   animation: slide-in 0.18s ease-out;
-}
-
-/* FR-2（v2.3）逐条过期渐隐：剩余寿命 <450ms 时前端加 .expiring，
-   过渡完成后由 tick 从 state 移除（移除即可被 GC，无累积占用） */
-.msg-card {
   transition: opacity 0.45s ease-out;
 }
 
@@ -376,16 +409,6 @@ button.primary:hover {
 
 .msg-card.clickable:hover {
   border-color: rgba(255, 255, 255, 0.25);
-}
-
-/* 连发折叠计数角标（P2-8） */
-.msg-count {
-  margin-left: 5px;
-  padding: 0 6px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.16);
-  font-size: 0.82em;
-  color: rgba(255, 255, 255, 0.85);
 }
 
 /* 复制成功反馈（P2-8） */
@@ -451,18 +474,16 @@ button.primary:hover {
 .overlay-count {
   align-self: center;
   background: rgba(24, 26, 34, var(--opacity, 0.85));
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  color: rgba(255, 255, 255, 0.5);
+  color: rgba(255, 255, 255, 0.35);
   border-radius: 10px;
-  padding: 2px 10px;
-  font-size: 0.79em;
+  padding: 1px 8px;
+  font-size: 0.72em;
   backdrop-filter: blur(16px);
 }
 
 /* P2-12 性能模式：关掉 backdrop-filter（核显上全屏游戏时开销显著），
    背景提高不透明度补偿失去的毛玻璃可读性 */
 .overlay.perf .msg-card,
-.overlay.perf .overlay-empty,
 .overlay.perf .overlay-bar,
 .overlay.perf .overlay-count,
 .overlay.perf .overlay-guide {
@@ -470,7 +491,6 @@ button.primary:hover {
 }
 
 .overlay.perf .msg-card,
-.overlay.perf .overlay-empty,
 .overlay.perf .overlay-guide,
 .overlay.perf .overlay-count {
   background: rgba(24, 26, 34, min(1, var(--opacity, 0.85) + 0.1));

@@ -1159,7 +1159,8 @@ fn build_opacity_items(
     Ok(items)
 }
 
-/// 构建系统托盘（显示设置 / 显示悬浮窗 / 背景与文字透明度 / 暂停监听 / 退出）
+/// 构建系统托盘。按语义分组（分隔线隔开）：
+/// 设置 / 悬浮窗+清空 / 透明度 / 暂停 / 退出
 fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let cfg = app.state::<SharedState>().config.read().unwrap().clone();
 
@@ -1186,18 +1187,25 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         .collect();
     let win_menu = Submenu::with_id_and_items(app, "win-opacity", "背景透明度", true, &win_refs)?;
     let txt_menu = Submenu::with_id_and_items(app, "txt-opacity", "文字透明度", true, &txt_refs)?;
-    let sep = PredefinedMenuItem::separator(app)?;
+    // 分隔线按语义分组：设置 ‖ 悬浮窗+清空 ‖ 透明度 ‖ 暂停 ‖ 退出
+    let sep1 = PredefinedMenuItem::separator(app)?;
+    let sep2 = PredefinedMenuItem::separator(app)?;
+    let sep3 = PredefinedMenuItem::separator(app)?;
+    let sep4 = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(
         app,
         &[
             &settings,
+            &sep1,
             &overlay,
+            &clear_msgs,
+            &sep2,
             &win_menu,
             &txt_menu,
+            &sep3,
             &pause,
-            &clear_msgs,
-            &sep,
+            &sep4,
             &quit,
         ],
     )?;

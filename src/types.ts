@@ -27,8 +27,8 @@ export type AppConfig = {
 };
 
 /// 一条消息卡片（P3-9：后端直接给结构化 sender/text，前端不再二次解析）。
-/// count 为前端专属字段：同会话连发折叠后的聚合条数（P2-8），后端不下发
-export type Msg = { chat: string; sender: string; text: string; at: number; count?: number };
+/// 每条消息独立成卡、不做连发聚合（用户决策：聚合会在分神时丢失同群其他消息）
+export type Msg = { chat: string; sender: string; text: string; at: number };
 
 /// 设置页扫描到的会话项（P3-4 补 unread 可选字段）
 export type Conv = {

@@ -41,16 +41,8 @@ export default function Overlay() {
       maxRef.current = c.max_messages;
     });
     const u1 = listen<Msg>("qq:new-message", (e) => {
-      setMsgs((prev) => {
-        const head = prev[0];
-        // P2-8 连发折叠：与栈顶同一会话且间隔 <60s 时合并为一条，
-        // 计数 +1、刷新为最新预览（at 重置 = 过期计时同步刷新）
-        if (head && head.chat === e.payload.chat && e.payload.at - head.at < 60_000) {
-          const merged: Msg = { ...e.payload, count: (head.count ?? 1) + 1 };
-          return [merged, ...prev.slice(1)].slice(0, maxRef.current);
-        }
-        return [{ ...e.payload, count: 1 }, ...prev].slice(0, maxRef.current);
-      });
+      // 每条消息独立成卡、不做连发聚合——分神时也不能丢同群的其他消息
+      setMsgs((prev) => [e.payload, ...prev].slice(0, maxRef.current));
     });
     // 配置实时生效：透明度/字号/条数/锁定态随保存即时更新
     const u2 = listen<AppConfig>("config:updated", (e) => {
@@ -123,7 +115,7 @@ export default function Overlay() {
       {!locked && (
         <div className="overlay-bar" data-tauri-drag-region>
           <span className="bar-title" data-tauri-drag-region>
-            拖动移动 · 边缘调整大小
+            ⠿ 拖动移动 · 边缘调大小
           </span>
           <div className="bar-actions">
             <button className="bar-btn" onClick={clear}>
@@ -136,8 +128,10 @@ export default function Overlay() {
         </div>
       )}
       <div className="overlay-list">
+        {/* 空态：仅关注列表为空时显示三步引导；已配置关注词且无消息 →
+            不渲染任何元素，游戏画面零遮挡（存在感反馈交给解锁态拖动栏/设置页/托盘） */}
         {visible.length === 0 &&
-          (watchEmpty ? (
+          watchEmpty && (
             // P2-9 首次引导：未配置关注词时给三步上手指引
             <div className="overlay-guide">
               <div className="guide-title">三步开始使用</div>
@@ -152,9 +146,7 @@ export default function Overlay() {
                 </button>
               )}
             </div>
-          ) : (
-            <div className="overlay-empty">等待新消息…</div>
-          ))}
+          )}
         {visible.map((m, i) => {
           const key = `${m.at}-${i}`;
           return (
@@ -171,7 +163,6 @@ export default function Overlay() {
               <div className="msg-head">
                 <span className="msg-chat" style={{ color: chatColor(m.chat) }}>
                   {m.chat}
-                  {(m.count ?? 1) > 1 && <span className="msg-count">×{m.count}</span>}
                 </span>
                 <span className="msg-time">
                   {new Date(m.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
@@ -179,7 +170,7 @@ export default function Overlay() {
                 </span>
               </div>
               <div className="msg-body">
-                {m.sender && <span className="msg-sender">{m.sender}: </span>}
+                {m.sender && <span className="msg-sender">{m.sender}：</span>}
                 <span className="msg-text">{m.text}</span>
               </div>
             </div>

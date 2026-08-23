@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AppConfig, Conv, StatusEvt, StatusSnapshot } from "./types";
@@ -101,12 +102,15 @@ export default function Settings() {
   // P2-10：诊断导出状态与结果路径
   const [exporting, setExporting] = useState(false);
   const [exportPath, setExportPath] = useState("");
+  // 标题旁版本徽标（P3-6 版本治理的可视化）
+  const [version, setVersion] = useState("");
   const saveTimer = useRef<number | null>(null);
   // P3-8 收尾：回声抑制改为"与刚保存内容相同则忽略一次"，
   // 消除旧布尔标志在保存窗口期吞掉外部更新（托盘切换）的竞态
   const lastSavedJson = useRef<string | null>(null);
 
   useEffect(() => {
+    getVersion().then(setVersion).catch(() => {});
     invoke<AppConfig>("get_config").then((c) => {
       setCfg(c);
       setWatchText(c.watchlist.join("\n"));
@@ -231,6 +235,7 @@ export default function Settings() {
     <div className="settings">
       <h1>
         QWatcher
+        {version && <span className="ver-badge">v{version}</span>}
         {savedFlash && <span className="saved-flash">✓ 已自动保存</span>}
       </h1>
 
