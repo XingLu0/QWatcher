@@ -46,6 +46,8 @@ pub struct SharedState {
     pub shortcut_error: Arc<Mutex<Option<String>>>,
     /// 监听线程门阀：true=丢弃新通知（暂停或通知通道停用，P0-3/P2-11）；由 sync_all 统一维护
     pub notify_gate: Arc<AtomicBool>,
+    /// P2-7：关注词命中时间戳（近 24h 滑窗，仅内存），get_watch_hits 展示
+    pub watch_hits: Arc<Mutex<HashMap<String, Vec<i64>>>>,
 }
 
 /// 托盘透明度档位（0%-100% 每 10% 一档）
@@ -111,17 +113,36 @@ fn fnv1a_hash(s: &str) -> u64 {
     h
 }
 
-/// 关注匹配（P1-9）：仅针对**会话名**双向包含；
+/// 关注匹配（P1-9/P2-7）：仅针对**会话名**双向包含、大小写不敏感；
+/// 条目支持「主词|别名」写法（任一别名命中即算该条命中，返回整条目作去重 key）；
 /// 1 字符关注词不参与匹配（防大范围误报）。纯函数便于单测。
 fn match_watch(watchlist: &[String], chat_name: &str) -> Option<String> {
-    if chat_name.is_empty() {
+    let name_lower = chat_name.to_lowercase();
+    if name_lower.is_empty() {
         return None;
     }
-    watchlist
-        .iter()
-        .filter(|w| w.chars().count() >= 2)
-        .find(|w| chat_name.contains(w.as_str()) || w.contains(chat_name))
-        .cloned()
+    for entry in watchlist {
+        for word in entry.split('|') {
+            let w = word.trim();
+            if w.chars().count() < 2 {
+                continue;
+            }
+            let wl = w.to_lowercase();
+            if name_lower.contains(&wl) || wl.contains(&name_lower) {
+                return Some(entry.clone());
+            }
+        }
+    }
+    None
+}
+
+/// P2-7：记录关注词命中时间戳（近 24h 滑窗，仅内存不落盘，辅助调优关注词）
+fn record_watch_hit(hits: &Mutex<HashMap<String, Vec<i64>>>, entry: &str) {
+    hits.lock()
+        .unwrap()
+        .entry(entry.to_string())
+        .or_default()
+        .push(now_millis());
 }
 
 /// 把通知通道的"发送者：内容"全文拆成 (sender, text)（P3-9 后端结构化）。
@@ -388,6 +409,114 @@ fn get_autostart(app: AppHandle) -> bool {
 #[tauri::command]
 fn get_shortcut_error(state: tauri::State<SharedState>) -> Option<String> {
     state.shortcut_error.lock().unwrap().clone()
+}
+
+/// P2-7：近 24h 关注词命中计数（辅助判断关注词是否过宽/过窄；仅内存不落盘）
+#[tauri::command]
+fn get_watch_hits(state: tauri::State<SharedState>) -> Vec<(String, u32)> {
+    let cutoff = now_millis() - 24 * 3600 * 1000;
+    let mut map = state.watch_hits.lock().unwrap();
+    let mut out: Vec<(String, u32)> = map
+        .iter_mut()
+        .map(|(k, v)| {
+            v.retain(|t| *t >= cutoff);
+            (k.clone(), v.len() as u32)
+        })
+        .filter(|(_, c)| *c > 0)
+        .collect();
+    map.retain(|_, v| !v.is_empty());
+    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    out
+}
+
+/// P2-10：一键导出诊断信息（版本/配置摘要/通道状态/快捷键错误/QQ 树摘要/日志尾部）。
+/// 用户手动触发并明示导出路径（NFR-1 白名单第三类）；release 日志本就不含消息正文。
+/// 时间戳由前端生成传入（避免后端引日期库），仅保留文件名安全字符。
+#[tauri::command]
+async fn export_diagnostics(app: AppHandle, stamp: String) -> Result<String, String> {
+    // 先在锁作用域内取齐状态快照（锁不得跨 await），再去做慢的 UIA 树遍历
+    let mut s;
+    {
+        let state = app.state::<SharedState>();
+        let cfg = state.config.read().unwrap().clone();
+        let pkg = app.package_info();
+
+        let mut head = String::new();
+        head.push_str("QWatcher 诊断信息\n");
+        head.push_str(&format!("生成时间: {stamp}\n"));
+        head.push_str(&format!("版本: v{}\n", pkg.version));
+        head.push_str(&format!("系统: {}\n\n", std::env::consts::OS));
+
+        head.push_str("== 配置摘要 ==\n");
+        head.push_str(&format!(
+            "关注词数: {}；轮询间隔: {}ms；最多显示: {} 条\n",
+            cfg.watchlist.len(),
+            cfg.poll_interval_ms,
+            cfg.max_messages
+        ));
+        head.push_str(&format!(
+            "通知通道启用: {}；UIA 通道启用: {}；暂停中: {}；悬浮窗锁定: {}；性能模式: {}；自动过期: {}s\n\n",
+            cfg.notify_enabled, cfg.uia_enabled, cfg.paused, cfg.overlay_locked, cfg.performance_mode, cfg.auto_hide_seconds
+        ));
+
+        head.push_str("== 通道状态 ==\n");
+        if let Some(st) = state.status_uia.lock().unwrap().as_ref() {
+            head.push_str(&format!("UIA: ok={} {}\n", st.ok, st.detail));
+        }
+        if let Some(st) = state.status_notify.lock().unwrap().as_ref() {
+            head.push_str(&format!("通知: ok={} {}\n", st.ok, st.detail));
+        }
+        if let Some(err) = state.shortcut_error.lock().unwrap().as_ref() {
+            head.push_str(&format!("快捷键注册异常: {err}\n"));
+        }
+        s = head;
+    }
+
+    let safe_stamp: String = stamp
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+
+    // QQ 窗口树摘要（COM 遍历较慢，放阻塞线程池；QQ 未运行时其余诊断内容不受影响）
+    match tauri::async_runtime::spawn_blocking(|| uia::dump_tree(10, 20)).await {
+        Ok(Ok(tree)) => {
+            s.push_str("\n== QQ 窗口树摘要 ==\n");
+            s.push_str(&tree);
+            s.push('\n');
+        }
+        _ => s.push_str("\n== QQ 窗口树摘要 ==\n读取失败（QQ 未运行或窗口不可见）\n"),
+    }
+
+    // 日志尾部（release 仅健康/错误诊断信息）
+    if let Ok(log_dir) = app.path().app_log_dir() {
+        let log_path = log_dir.join("qwatcher.log");
+        if let Ok(bytes) = std::fs::read(&log_path) {
+            const TAIL: usize = 16 * 1024;
+            let start = bytes.len().saturating_sub(TAIL);
+            let mut tail = &bytes[start..];
+            // 截到 UTF-8 边界
+            while !tail.is_empty() && std::str::from_utf8(tail).is_err() {
+                tail = &tail[1..];
+            }
+            s.push_str("\n== 日志尾部（最后 16KB）==\n");
+            s.push_str(&String::from_utf8_lossy(tail));
+        }
+    }
+
+    let dir = config::data_dir(&app)?;
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let out = dir.join(format!("diagnostics-{safe_stamp}.txt"));
+    std::fs::write(&out, &s).map_err(|e| format!("写入失败: {e}"))?;
+
+    use tauri_plugin_opener::OpenerExt;
+    let _ = app.opener().reveal_item_in_dir(&out);
+    Ok(out.display().to_string())
 }
 
 /// 唤起主窗口（overlay 首次引导的「打开设置」按钮用，P2-9）
@@ -718,9 +847,18 @@ fn poll_loop(
     // 调试日志去重（仅内容变化时打印，避免每秒刷屏）
     #[cfg(debug_assertions)]
     let mut last_dbg: Option<String> = None;
+    // P1-5：去重表每小时清理一次，长期运行不无界增长
+    let mut last_dedup_gc = Instant::now();
 
     loop {
         let cfg = config.read().unwrap().clone();
+
+        if last_dedup_gc.elapsed() >= Duration::from_secs(3600) {
+            last_dedup_gc = Instant::now();
+            let now = now_millis();
+            // 保留跨通道长窗内的条目即可（更旧的已不可能再命中）
+            last_emit_at.retain(|_, (t, _)| now - *t < DEDUP_CROSS_CHANNEL_MS * 2);
+        }
 
         // P1-1 进程预筛：QQ 未运行时指数拉长本轮睡眠（封顶 10s），
         // 省掉无谓的 COM 无障碍树遍历；通知通道照常工作（系统级 API，开销可忽略）
@@ -776,6 +914,7 @@ fn poll_loop(
             let Some(w) = match_watch(&cfg.watchlist, &n.chat) else {
                 continue;
             };
+            record_watch_hit(&app.state::<SharedState>().watch_hits, &w);
             let (sender, text) = split_sender(&n.body);
             let key_src = if sender.is_empty() {
                 text.clone()
@@ -909,6 +1048,7 @@ fn poll_loop(
                     let Some(w) = match_watch(&cfg.watchlist, &it.chat_name) else {
                         continue;
                     };
+                    record_watch_hit(&app.state::<SharedState>().watch_hits, &w);
                     let unread_now = it.unread.unwrap_or(0);
                     cur.insert(
                         it.chat_name.clone(),
@@ -1033,6 +1173,7 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
         None::<&str>,
     )?;
     let pause = CheckMenuItem::with_id(app, "pause", "暂停监听", true, cfg.paused, None::<&str>)?;
+    let clear_msgs = MenuItem::with_id(app, "clear-msgs", "清空消息", true, None::<&str>)?;
     let win_items = build_opacity_items(app, "win", (cfg.opacity * 100.0).round() as i32)?;
     let txt_items = build_opacity_items(app, "txt", (cfg.text_opacity * 100.0).round() as i32)?;
     let win_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = win_items
@@ -1050,7 +1191,14 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let menu = Menu::with_items(
         app,
         &[
-            &settings, &overlay, &win_menu, &txt_menu, &pause, &sep, &quit,
+            &settings,
+            &overlay,
+            &win_menu,
+            &txt_menu,
+            &pause,
+            &clear_msgs,
+            &sep,
+            &quit,
         ],
     )?;
 
@@ -1084,6 +1232,10 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
                 cfg.paused = !cfg.paused;
                 drop(cfg);
                 sync_all(app);
+            }
+            "clear-msgs" => {
+                // P2-8：托盘一键清空悬浮窗卡片（overlay 窗口监听 qq:clear）
+                let _ = app.emit("qq:clear", ());
             }
             id if id.starts_with("win") => {
                 // 托盘背景透明度档位：win20..win100
@@ -1244,6 +1396,7 @@ pub fn run() {
                 shortcut_map,
                 shortcut_error,
                 notify_gate: notify_gate.clone(),
+                watch_hits: Arc::new(Mutex::new(HashMap::new())),
             });
 
             build_tray(app)?;
@@ -1295,6 +1448,8 @@ pub fn run() {
             toggle_autostart,
             get_autostart,
             get_shortcut_error,
+            get_watch_hits,
+            export_diagnostics,
             show_main_window
         ])
         .run(tauri::generate_context!())
@@ -1355,6 +1510,30 @@ mod tests {
         assert_eq!(match_watch(&["会议".to_string()], "摸鱼群"), None);
         // 1 字符关注词不参与匹配
         assert_eq!(match_watch(&["1".to_string()], "群123"), None);
+        // P2-7：英文大小写不敏感
+        let wl = vec!["Ranked Squad".to_string()];
+        assert_eq!(
+            match_watch(&wl, "ranked squad").as_deref(),
+            Some("Ranked Squad")
+        );
+        assert_eq!(
+            match_watch(&wl, "RANKED SQUAD（5 排）").as_deref(),
+            Some("Ranked Squad")
+        );
+        // P2-7：「主词|别名」任一命中即算该条命中，返回整条目
+        let wl = vec!["开黑小队|黑店".to_string()];
+        assert_eq!(
+            match_watch(&wl, "黑店2群").as_deref(),
+            Some("开黑小队|黑店")
+        );
+        assert_eq!(
+            match_watch(&wl, "开黑小队").as_deref(),
+            Some("开黑小队|黑店")
+        );
+        // 别名里的 1 字符词不参与匹配，但主词仍可用
+        let wl = vec!["开黑小队|A".to_string()];
+        assert_eq!(match_watch(&wl, "开黑").as_deref(), Some("开黑小队|A"));
+        assert_eq!(match_watch(&wl, "A群"), None);
         // 空关注列表 / 空会话名
         assert_eq!(match_watch(&[], "任意"), None);
         assert_eq!(match_watch(&wl, ""), None);

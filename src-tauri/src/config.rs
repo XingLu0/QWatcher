@@ -83,13 +83,19 @@ impl Default for AppConfig {
     }
 }
 
-fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+/// QWatcher 本地数据根目录（%APPDATA%/QWatcher）：
+/// 配置、诊断导出等落盘文件统一放这里（NFR-1 白名单）
+pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
     // app_config_dir = %APPDATA%/{identifier}，改用固定程序名目录 QWatcher（不含个人标识）
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
     let base = dir
         .parent()
         .ok_or_else(|| "无法定位配置根目录".to_string())?;
-    Ok(base.join("QWatcher").join("config.json"))
+    Ok(base.join("QWatcher"))
+}
+
+fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(data_dir(app)?.join("config.json"))
 }
 
 fn backup_path(path: &Path) -> PathBuf {

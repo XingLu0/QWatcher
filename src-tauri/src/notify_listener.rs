@@ -154,6 +154,8 @@ unsafe fn run_session(
     let mut first = true;
     let mut consecutive_err: u32 = 0;
     let mut degraded_reported = false;
+    // P1-7：首次命中 QQ 时记录实际 AUMID（QQ 改版排查线索）
+    let mut aumid_logged = false;
 
     loop {
         thread::sleep(Duration::from_millis(interval_ms.max(500)));
@@ -200,13 +202,21 @@ unsafe fn run_session(
             if gate.load(Ordering::Relaxed) {
                 continue;
             }
-            let is_qq = un
+            let aumid = un
                 .AppInfo()
                 .and_then(|a| a.AppUserModelId())
-                .map(|s| s.to_string_lossy() == "QQ")
+                .map(|s| s.to_string_lossy().to_string());
+            // P1-7：模糊匹配 contains("qq")（QQNT 更新可能改 AUMID，精确等值太脆）
+            let is_qq = aumid
+                .as_deref()
+                .map(|s| s.to_lowercase().contains("qq"))
                 .unwrap_or(false);
             if !is_qq {
                 continue;
+            }
+            if !aumid_logged {
+                aumid_logged = true;
+                log::debug!("[notify] 实际 AUMID: {}", aumid.unwrap_or_default());
             }
             if let Some((chat, body)) = parse_texts(&un) {
                 let _ = tx.send(NotifyItem { chat, body });
@@ -237,6 +247,23 @@ unsafe fn parse_texts(un: &UserNotification) -> Option<(String, String)> {
             }
             let _ = it.MoveNext();
         }
+    }
+    // P1-6 兼容 QQ 改版单节点合并格式："群名：内容"按首个全角冒号拆分；
+    // 无冒号无法定位会话，宁可丢弃也不误报
+    if texts.len() == 1 {
+        let s = texts[0].trim();
+        return match s.find('：') {
+            Some(i) if i > 0 => {
+                let chat = s[..i].trim().to_string();
+                let body = s[i + '：'.len_utf8()..].trim().to_string();
+                if chat.is_empty() || body.is_empty() {
+                    None
+                } else {
+                    Some((chat, body))
+                }
+            }
+            _ => None,
+        };
     }
     if texts.len() < 2 {
         return None;

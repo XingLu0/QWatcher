@@ -96,6 +96,11 @@ export default function Settings() {
   const [scHint, setScHint] = useState("");
   const [shortcutErr, setShortcutErr] = useState<string | null>(null);
   const [autostart, setAutostart] = useState(false);
+  // P2-7：关注词近 24h 命中计数
+  const [hits, setHits] = useState<Record<string, number>>({});
+  // P2-10：诊断导出状态与结果路径
+  const [exporting, setExporting] = useState(false);
+  const [exportPath, setExportPath] = useState("");
   const saveTimer = useRef<number | null>(null);
   // P3-8 收尾：回声抑制改为"与刚保存内容相同则忽略一次"，
   // 消除旧布尔标志在保存窗口期吞掉外部更新（托盘切换）的竞态
@@ -112,6 +117,13 @@ export default function Settings() {
     invoke<string[]>("get_startup_warnings").then(setWarnings);
     invoke<boolean>("get_autostart").then(setAutostart);
     invoke<string | null>("get_shortcut_error").then(setShortcutErr);
+    // P2-7：命中计数每 30s 刷新，辅助调优关注词
+    const loadHits = () =>
+      invoke<[string, number][]>("get_watch_hits").then((list) =>
+        setHits(Object.fromEntries(list))
+      );
+    loadHits();
+    const hitTimer = window.setInterval(loadHits, 30_000);
     const uS = listen<StatusEvt>("qq:status", (e) =>
       setStatus((prev) => ({ ...prev, uia: e.payload }))
     );
@@ -128,6 +140,7 @@ export default function Settings() {
       setWatchText(e.payload.watchlist.join("\n"));
     });
     return () => {
+      window.clearInterval(hitTimer);
       uS.then((f) => f());
       uN.then((f) => f());
       u2.then((f) => f());
@@ -256,13 +269,25 @@ export default function Settings() {
         <textarea
           value={watchText}
           onChange={(e) => patchWatch(e.target.value)}
-          placeholder={"每行一个群名/好友名关键词，例如：\n开黑小队\n下午场比赛群"}
+          placeholder={"每行一个群名/好友名关键词，可用 | 分隔别名（任一命中即提醒）：\n开黑小队|黑店\n下午场比赛群"}
           rows={5}
         />
         {hasShortKeyword && (
           <div className="error">存在仅 1 个字符的关注词，几乎必然误报其他会话，建议使用更长的关键词。</div>
         )}
-        <p className="hint">匹配只针对会话名称（不含消息内容），建议关键词不少于 2 个字符。</p>
+        {Object.keys(hits).length > 0 && (
+          <div className="row presets">
+            {Object.entries(hits).map(([k, v]) => (
+              <span className="hit-chip" key={k} title="近 24 小时命中次数">
+                {k} · {v}
+              </span>
+            ))}
+          </div>
+        )}
+        <p className="hint">
+          匹配只针对会话名称（不含消息内容、英文不区分大小写），建议关键词不少于 2 个字符。
+          上方标签为近 24 小时各关注词的命中次数，用于判断关注词是否过宽或从未命中。
+        </p>
         <div className="row">
           <button onClick={scan} disabled={scanning}>
             {scanning ? "扫描中…" : "扫描当前会话列表"}
@@ -500,13 +525,38 @@ export default function Settings() {
       </section>
 
       <section className="card">
-        <h2>调试：无障碍树</h2>
+        <h2>诊断与调试</h2>
         <div className="row">
+          <button
+            disabled={exporting}
+            onClick={async () => {
+              setExporting(true);
+              try {
+                const stamp = new Date()
+                  .toISOString()
+                  .replace(/[:.]/g, "-")
+                  .slice(0, 19);
+                const path = await invoke<string>("export_diagnostics", { stamp });
+                setExportPath(path);
+              } catch (e) {
+                setExportPath("导出失败: " + String(e));
+              } finally {
+                setExporting(false);
+              }
+            }}
+          >
+            {exporting ? "导出中…" : "一键导出诊断信息"}
+          </button>
           <button onClick={dumpTree}>导出 QQ 窗口 UI 树</button>
           {dump && <button onClick={() => navigator.clipboard?.writeText(dump)}>复制</button>}
         </div>
+        {exportPath && (
+          <p className="hint">已生成并打开所在文件夹：{exportPath}（发给开发者前可自行查看内容）</p>
+        )}
         {dump && <textarea className="dump" value={dump} readOnly rows={12} />}
-        <p className="hint">用于排查 QQ 版本更新导致读取失败的问题。</p>
+        <p className="hint">
+          诊断文件含版本、配置摘要、通道状态、QQ 树摘要与日志尾部，不含消息正文；用于排查 QQ 版本更新导致的问题。
+        </p>
       </section>
     </div>
   );

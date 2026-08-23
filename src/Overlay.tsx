@@ -24,6 +24,8 @@ export default function Overlay() {
   const [watchEmpty, setWatchEmpty] = useState(false);
   // 逐条过期的时钟基准（400ms tick 驱动渐隐判定）
   const [nowTick, setNowTick] = useState(Date.now());
+  // P2-8 点击复制反馈：记录刚复制卡片的 key，短暂展示「已复制」
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const maxRef = useRef(20);
 
   useEffect(() => {
@@ -39,7 +41,16 @@ export default function Overlay() {
       maxRef.current = c.max_messages;
     });
     const u1 = listen<Msg>("qq:new-message", (e) => {
-      setMsgs((prev) => [e.payload, ...prev].slice(0, maxRef.current));
+      setMsgs((prev) => {
+        const head = prev[0];
+        // P2-8 连发折叠：与栈顶同一会话且间隔 <60s 时合并为一条，
+        // 计数 +1、刷新为最新预览（at 重置 = 过期计时同步刷新）
+        if (head && head.chat === e.payload.chat && e.payload.at - head.at < 60_000) {
+          const merged: Msg = { ...e.payload, count: (head.count ?? 1) + 1 };
+          return [merged, ...prev.slice(1)].slice(0, maxRef.current);
+        }
+        return [{ ...e.payload, count: 1 }, ...prev].slice(0, maxRef.current);
+      });
     });
     // 配置实时生效：透明度/字号/条数/锁定态随保存即时更新
     const u2 = listen<AppConfig>("config:updated", (e) => {
@@ -53,9 +64,12 @@ export default function Overlay() {
       setWatchEmpty(e.payload.watchlist.length === 0);
       maxRef.current = e.payload.max_messages;
     });
+    // P2-8：托盘「清空消息」
+    const u3 = listen("qq:clear", () => setMsgs([]));
     return () => {
       u1.then((f) => f());
       u2.then((f) => f());
+      u3.then((f) => f());
     };
   }, []);
 
@@ -79,6 +93,17 @@ export default function Overlay() {
 
   const lock = () => invoke("set_overlay_interactive", { interactive: false });
   const clear = () => setMsgs([]);
+
+  // P2-8：解锁态点击卡片复制正文（锁定态鼠标穿透收不到点击，无需判断也安全）
+  const copyCard = (key: string, text: string) => {
+    navigator.clipboard
+      ?.writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey((k) => (k === key ? null : k)), 900);
+      })
+      .catch(() => {});
+  };
 
   // 渲染侧派生可见列表：state 清理是 400ms 粒度，这里再滤一次保证到期卡片
   // 不闪现；剩余寿命 < 450ms 的加 .expiring 触发 CSS 渐隐（与过渡时长对应）
@@ -130,25 +155,36 @@ export default function Overlay() {
           ) : (
             <div className="overlay-empty">等待新消息…</div>
           ))}
-        {visible.map((m, i) => (
-          <div
-            className={"msg-card" + (expiringOn && ttlMs - (nowTick - m.at) < 450 ? " expiring" : "")}
-            key={`${m.at}-${i}`}
-          >
-            <div className="msg-head">
-              <span className="msg-chat" style={{ color: chatColor(m.chat) }}>
-                {m.chat}
-              </span>
-              <span className="msg-time">
-                {new Date(m.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
-              </span>
+        {visible.map((m, i) => {
+          const key = `${m.at}-${i}`;
+          return (
+            <div
+              className={
+                "msg-card" +
+                (expiringOn && ttlMs - (nowTick - m.at) < 450 ? " expiring" : "") +
+                (!locked ? " clickable" : "")
+              }
+              key={key}
+              title={!locked ? "点击复制消息内容" : undefined}
+              onClick={!locked ? () => copyCard(key, m.text) : undefined}
+            >
+              <div className="msg-head">
+                <span className="msg-chat" style={{ color: chatColor(m.chat) }}>
+                  {m.chat}
+                  {(m.count ?? 1) > 1 && <span className="msg-count">×{m.count}</span>}
+                </span>
+                <span className="msg-time">
+                  {new Date(m.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
+                  {copiedKey === key && <span className="copied-flash">已复制</span>}
+                </span>
+              </div>
+              <div className="msg-body">
+                {m.sender && <span className="msg-sender">{m.sender}: </span>}
+                <span className="msg-text">{m.text}</span>
+              </div>
             </div>
-            <div className="msg-body">
-              {m.sender && <span className="msg-sender">{m.sender}: </span>}
-              <span className="msg-text">{m.text}</span>
-            </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       {visible.length > 0 && (
         <div className="overlay-count">

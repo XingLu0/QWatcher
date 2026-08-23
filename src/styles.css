@@ -143,6 +143,16 @@ button.primary:hover {
   color: #fff;
 }
 
+/* P2-7：关注词 24h 命中计数标签 */
+.hit-chip {
+  padding: 2px 10px;
+  border-radius: 10px;
+  background: #eef4ff;
+  border: 1px solid #c7dbff;
+  font-size: 12px;
+  color: #2c5cc5;
+}
+
 .status {
   padding: 8px 12px;
   border-radius: 6px;
@@ -357,6 +367,31 @@ button.primary:hover {
 
 .msg-card.expiring {
   opacity: 0;
+}
+
+/* P2-8：解锁态可点击复制 */
+.msg-card.clickable {
+  cursor: pointer;
+}
+
+.msg-card.clickable:hover {
+  border-color: rgba(255, 255, 255, 0.25);
+}
+
+/* 连发折叠计数角标（P2-8） */
+.msg-count {
+  margin-left: 5px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.16);
+  font-size: 0.82em;
+  color: rgba(255, 255, 255, 0.85);
+}
+
+/* 复制成功反馈（P2-8） */
+.copied-flash {
+  margin-left: 6px;
+  color: #81c995;
 }
 
 @keyframes slide-in {
