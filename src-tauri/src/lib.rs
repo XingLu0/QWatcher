@@ -12,7 +12,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Emitter, Manager, WindowEvent};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut as HotkeyCombo, ShortcutEvent, ShortcutState};
+use tauri_plugin_global_shortcut::{
+    GlobalShortcutExt, Shortcut as HotkeyCombo, ShortcutEvent, ShortcutState,
+};
 use uiautomation::UIAutomation;
 
 use config::AppConfig;
@@ -161,7 +163,11 @@ const DEDUP_CROSS_CHANNEL_MS: i64 = 600_000;
 /// 按配置应用悬浮窗可见性
 fn apply_config_to_windows(app: &AppHandle, cfg: &AppConfig) {
     if let Some(w) = app.get_webview_window("overlay") {
-        let _ = if cfg.overlay_visible { w.show() } else { w.hide() };
+        let _ = if cfg.overlay_visible {
+            w.show()
+        } else {
+            w.hide()
+        };
     }
 }
 
@@ -171,7 +177,8 @@ fn sync_all(app: &AppHandle) {
     // 监听线程侧门阀：暂停或通知通道停用时丢弃新通知（P0-3/P2-11）。
     // 所有改动配置的路径（命令/托盘）都经过本函数，门阀在此统一收敛。
     if let Some(st) = app.try_state::<SharedState>() {
-        st.notify_gate.store(cfg.paused || !cfg.notify_enabled, Ordering::Relaxed);
+        st.notify_gate
+            .store(cfg.paused || !cfg.notify_enabled, Ordering::Relaxed);
     }
     let _ = config::save(app, &cfg);
     apply_config_to_windows(app, &cfg);
@@ -212,7 +219,11 @@ fn get_startup_warnings(state: tauri::State<SharedState>) -> Vec<String> {
 }
 
 #[tauri::command]
-fn save_config(state: tauri::State<SharedState>, app: AppHandle, config: AppConfig) -> Result<(), String> {
+fn save_config(
+    state: tauri::State<SharedState>,
+    app: AppHandle,
+    config: AppConfig,
+) -> Result<(), String> {
     let old = state.config.read().unwrap().clone();
     let shortcuts_changed = old.shortcut_toggle_overlay != config.shortcut_toggle_overlay
         || old.shortcut_toggle_lock != config.shortcut_toggle_lock
@@ -235,9 +246,21 @@ fn apply_paused(app: &AppHandle, paused: bool) -> Result<(), String> {
             let mut cfg = state.config.write().unwrap();
             cfg.paused = paused;
         }
-        let detail = if paused { "已暂停监听" } else { "已恢复，正在监听" };
-        for (channel, cache) in [(Channel::Uia, &state.status_uia), (Channel::Notify, &state.status_notify)] {
-            let s = StatusEvent { channel, ok: true, detail: detail.into(), paused };
+        let detail = if paused {
+            "已暂停监听"
+        } else {
+            "已恢复，正在监听"
+        };
+        for (channel, cache) in [
+            (Channel::Uia, &state.status_uia),
+            (Channel::Notify, &state.status_notify),
+        ] {
+            let s = StatusEvent {
+                channel,
+                ok: true,
+                detail: detail.into(),
+                paused,
+            };
             *cache.lock().unwrap() = Some(s.clone());
             let event = match channel {
                 Channel::Uia => "qq:status",
@@ -295,7 +318,8 @@ fn apply_interactive(app: &AppHandle, interactive: bool, focus: bool) -> Result<
         let mut cfg = state.config.write().unwrap();
         cfg.overlay_locked = !interactive;
     }
-    w.set_ignore_cursor_events(!interactive).map_err(|e| e.to_string())?;
+    w.set_ignore_cursor_events(!interactive)
+        .map_err(|e| e.to_string())?;
     if interactive && focus {
         let _ = w.set_focus();
     }
@@ -306,7 +330,11 @@ fn apply_interactive(app: &AppHandle, interactive: bool, focus: bool) -> Result<
 }
 
 #[tauri::command]
-fn set_overlay_interactive(app: AppHandle, interactive: bool, focus: Option<bool>) -> Result<(), String> {
+fn set_overlay_interactive(
+    app: AppHandle,
+    interactive: bool,
+    focus: Option<bool>,
+) -> Result<(), String> {
     apply_interactive(&app, interactive, focus.unwrap_or(true))
 }
 
@@ -400,7 +428,12 @@ fn make_notify_reporter(
     let last: Arc<Mutex<Option<StatusEvent>>> = Arc::new(Mutex::new(None));
     Arc::new(move |ok, detail| {
         let paused = config.read().unwrap().paused;
-        let s = StatusEvent { channel: Channel::Notify, ok, detail, paused };
+        let s = StatusEvent {
+            channel: Channel::Notify,
+            ok,
+            detail,
+            paused,
+        };
         {
             let mut l = last.lock().unwrap();
             let changed = l.as_ref() != Some(&s);
@@ -430,9 +463,21 @@ fn apply_shortcuts(app: &AppHandle) {
     let _ = gs.unregister_all();
 
     let entries: [(&str, &str, HotkeyAction); 3] = [
-        (cfg.shortcut_toggle_overlay.trim(), "显示/隐藏悬浮窗", HotkeyAction::ToggleOverlay),
-        (cfg.shortcut_toggle_lock.trim(), "锁定/解锁悬浮窗", HotkeyAction::ToggleLock),
-        (cfg.shortcut_toggle_pause.trim(), "暂停/恢复监听", HotkeyAction::TogglePause),
+        (
+            cfg.shortcut_toggle_overlay.trim(),
+            "显示/隐藏悬浮窗",
+            HotkeyAction::ToggleOverlay,
+        ),
+        (
+            cfg.shortcut_toggle_lock.trim(),
+            "锁定/解锁悬浮窗",
+            HotkeyAction::ToggleLock,
+        ),
+        (
+            cfg.shortcut_toggle_pause.trim(),
+            "暂停/恢复监听",
+            HotkeyAction::TogglePause,
+        ),
     ];
     let mut map: Vec<(HotkeyCombo, HotkeyAction)> = Vec::new();
     let mut errs: Vec<String> = Vec::new();
@@ -442,7 +487,9 @@ fn apply_shortcuts(app: &AppHandle) {
             continue; // 空串 = 该动作禁用热键
         }
         let Ok(sc) = t.parse::<HotkeyCombo>() else {
-            errs.push(format!("快捷键「{t}」（{name}）格式无效，请在设置中重新录制"));
+            errs.push(format!(
+                "快捷键「{t}」（{name}）格式无效，请在设置中重新录制"
+            ));
             continue;
         };
         if let Some((_, prev_action)) = map.iter().find(|(k, _)| *k == sc) {
@@ -469,7 +516,11 @@ fn apply_shortcuts(app: &AppHandle) {
         map.push((sc, *action));
     }
     *state.shortcut_map.write().unwrap() = map;
-    let err_text = if errs.is_empty() { None } else { Some(errs.join("\n")) };
+    let err_text = if errs.is_empty() {
+        None
+    } else {
+        Some(errs.join("\n"))
+    };
     *state.shortcut_error.lock().unwrap() = err_text.clone();
     match err_text {
         None => log::info!(
@@ -496,11 +547,20 @@ fn handle_hotkey(app: &AppHandle, shortcut: &HotkeyCombo, event: ShortcutEvent) 
         .map(|(_, a)| *a);
     match hit {
         Some(HotkeyAction::ToggleOverlay) => {
-            app.state::<SharedState>().config.write().unwrap().overlay_visible ^= true;
+            app.state::<SharedState>()
+                .config
+                .write()
+                .unwrap()
+                .overlay_visible ^= true;
             sync_all(app);
         }
         Some(HotkeyAction::ToggleLock) => {
-            let locked = app.state::<SharedState>().config.read().unwrap().overlay_locked;
+            let locked = app
+                .state::<SharedState>()
+                .config
+                .read()
+                .unwrap()
+                .overlay_locked;
             let _ = apply_interactive(app, locked, false);
         }
         Some(HotkeyAction::TogglePause) => {
@@ -513,7 +573,10 @@ fn handle_hotkey(app: &AppHandle, shortcut: &HotkeyCombo, event: ShortcutEvent) 
 
 /// P1-1：QQ 未运行时的有效轮询间隔 = 基础间隔 × 2^n，封顶 10s
 fn backoff_poll(base_ms: u64, streak: u32) -> u64 {
-    base_ms.max(500).saturating_mul(1u64 << streak.min(4)).min(10_000)
+    base_ms
+        .max(500)
+        .saturating_mul(1u64 << streak.min(4))
+        .min(10_000)
 }
 
 /// P1-1 进程预筛：QQNT 主进程名为 QQ.exe。Toolhelp 快照枚举微秒级开销，
@@ -521,7 +584,8 @@ fn backoff_poll(base_ms: u64, streak: u32) -> u64 {
 fn qq_running() -> bool {
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     };
     // SAFETY: Toolhelp 快照枚举，句柄用完即关；仅读进程名
     unsafe {
@@ -536,7 +600,12 @@ fn qq_running() -> bool {
         if Process32FirstW(snap, &mut entry).is_ok() {
             loop {
                 let name = String::from_utf16_lossy(&entry.szExeFile);
-                if name.split('\0').next().unwrap_or_default().eq_ignore_ascii_case("qq.exe") {
+                if name
+                    .split('\0')
+                    .next()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case("qq.exe")
+                {
                     found = true;
                     break;
                 }
@@ -560,13 +629,19 @@ fn geometry_flush_loop(
 ) {
     loop {
         thread::sleep(Duration::from_millis(300));
-        let Some(t) = *dirty.lock().unwrap() else { continue };
+        let Some(t) = *dirty.lock().unwrap() else {
+            continue;
+        };
         if t.elapsed() < Duration::from_millis(800) {
             continue;
         }
         *dirty.lock().unwrap() = None;
-        let Some(w) = app.get_webview_window("overlay") else { continue };
-        let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) else { continue };
+        let Some(w) = app.get_webview_window("overlay") else {
+            continue;
+        };
+        let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) else {
+            continue;
+        };
         {
             let mut cfg = config.write().unwrap();
             cfg.overlay_x = Some(pos.x);
@@ -588,8 +663,16 @@ fn clamp_to_virtual_desktop(x: i32, y: i32, monitors: &[(i32, i32, u32, u32)]) -
     }
     let min_x = monitors.iter().map(|m| m.0).min().unwrap_or(0);
     let min_y = monitors.iter().map(|m| m.1).min().unwrap_or(0);
-    let max_x = monitors.iter().map(|m| m.0.saturating_add(m.2 as i32)).max().unwrap_or(0);
-    let max_y = monitors.iter().map(|m| m.1.saturating_add(m.3 as i32)).max().unwrap_or(0);
+    let max_x = monitors
+        .iter()
+        .map(|m| m.0.saturating_add(m.2 as i32))
+        .max()
+        .unwrap_or(0);
+    let max_y = monitors
+        .iter()
+        .map(|m| m.1.saturating_add(m.3 as i32))
+        .max()
+        .unwrap_or(0);
     (
         x.clamp(min_x, (max_x - MARGIN).max(min_x)),
         y.clamp(min_y, (max_y - MARGIN).max(min_y)),
@@ -650,12 +733,18 @@ fn poll_loop(
                 qq_miss_streak += 1;
                 interval = backoff_poll(interval, qq_miss_streak);
                 if qq_miss_streak == 1 {
-                    update_status(&app, &status_uia, &mut last_status, StatusEvent {
-                        channel: Channel::Uia,
-                        ok: true,
-                        detail: "未检测到 QQ 进程，已自动降低轮询频率；QQ 启动后立即恢复".into(),
-                        paused: false,
-                    });
+                    update_status(
+                        &app,
+                        &status_uia,
+                        &mut last_status,
+                        StatusEvent {
+                            channel: Channel::Uia,
+                            ok: true,
+                            detail: "未检测到 QQ 进程，已自动降低轮询频率；QQ 启动后立即恢复"
+                                .into(),
+                            paused: false,
+                        },
+                    );
                 }
             }
         }
@@ -663,12 +752,17 @@ fn poll_loop(
 
         if cfg.paused {
             last.clear();
-            update_status(&app, &status_uia, &mut last_status, StatusEvent {
-                channel: Channel::Uia,
-                ok: true,
-                detail: "已暂停监听".into(),
-                paused: true,
-            });
+            update_status(
+                &app,
+                &status_uia,
+                &mut last_status,
+                StatusEvent {
+                    channel: Channel::Uia,
+                    ok: true,
+                    detail: "已暂停监听".into(),
+                    paused: true,
+                },
+            );
             was_paused = true;
             continue;
         }
@@ -679,9 +773,15 @@ fn poll_loop(
 
         // ---- 通道1（主力）：UserNotificationListener 新通知（全文，实时）----
         while let Ok(n) = notify_rx.try_recv() {
-            let Some(w) = match_watch(&cfg.watchlist, &n.chat) else { continue };
+            let Some(w) = match_watch(&cfg.watchlist, &n.chat) else {
+                continue;
+            };
             let (sender, text) = split_sender(&n.body);
-            let key_src = if sender.is_empty() { text.clone() } else { format!("{sender}：{text}") };
+            let key_src = if sender.is_empty() {
+                text.clone()
+            } else {
+                format!("{sender}：{text}")
+            };
             let key = format!("{w}|{:016x}", fnv1a_hash(&key_src));
             if take_emit_slot(&mut last_emit_at, &key, Channel::Notify) {
                 // 消息正文仅 debug 构建记录（NFR-1）
@@ -689,7 +789,12 @@ fn poll_loop(
                 log::debug!("[notify] 新通知: {} | {}", n.chat, n.body);
                 let _ = app.emit(
                     "qq:new-message",
-                    MessageEvent { chat: n.chat.clone(), sender, text, at: now_millis() },
+                    MessageEvent {
+                        chat: n.chat.clone(),
+                        sender,
+                        text,
+                        at: now_millis(),
+                    },
                 );
             }
         }
@@ -698,12 +803,17 @@ fn poll_loop(
         if !cfg.uia_enabled {
             if !uia_disabled_reported {
                 uia_disabled_reported = true;
-                update_status(&app, &status_uia, &mut last_status, StatusEvent {
-                    channel: Channel::Uia,
-                    ok: true,
-                    detail: "UIA 通道已在设置中停用".into(),
-                    paused: false,
-                });
+                update_status(
+                    &app,
+                    &status_uia,
+                    &mut last_status,
+                    StatusEvent {
+                        channel: Channel::Uia,
+                        ok: true,
+                        detail: "UIA 通道已在设置中停用".into(),
+                        paused: false,
+                    },
+                );
             }
             // 停用期间清空基线：重新启用后从零对比，不会拿停用期间的旧快照补报
             last.clear();
@@ -728,17 +838,24 @@ fn poll_loop(
                 Err(e) => {
                     uia_attempts += 1;
                     next_init_at = Instant::now() + Duration::from_millis(backoff_ms(uia_attempts));
-                    update_status(&app, &status_uia, &mut last_status, StatusEvent {
-                        channel: Channel::Uia,
-                        ok: false,
-                        detail: format!("UIA 初始化失败，重试中（第 {uia_attempts} 次）：{e}"),
-                        paused: false,
-                    });
+                    update_status(
+                        &app,
+                        &status_uia,
+                        &mut last_status,
+                        StatusEvent {
+                            channel: Channel::Uia,
+                            ok: false,
+                            detail: format!("UIA 初始化失败，重试中（第 {uia_attempts} 次）：{e}"),
+                            paused: false,
+                        },
+                    );
                     continue;
                 }
             }
         }
-        let Some(uia_ref) = uia.as_ref() else { continue };
+        let Some(uia_ref) = uia.as_ref() else {
+            continue;
+        };
 
         // ---- 通道2：UIA 会话列表（前台；覆盖"当前打开的会话"——它们不产生系统通知）----
         match reader.read(uia_ref) {
@@ -749,7 +866,14 @@ fn poll_loop(
                     let summary: Vec<String> = items
                         .iter()
                         .take(4)
-                        .map(|i| format!("{}[{}]{}", i.chat_name, i.unread.map(|n| n.to_string()).unwrap_or_default(), i.preview))
+                        .map(|i| {
+                            format!(
+                                "{}[{}]{}",
+                                i.chat_name,
+                                i.unread.map(|n| n.to_string()).unwrap_or_default(),
+                                i.preview
+                            )
+                        })
                         .collect();
                     let s = format!("{:?}", summary);
                     if last_dbg.as_deref() != Some(&s) {
@@ -762,12 +886,17 @@ fn poll_loop(
                 } else {
                     "已连接 QQ，正在监听".to_string()
                 };
-                update_status(&app, &status_uia, &mut last_status, StatusEvent {
-                    channel: Channel::Uia,
-                    ok: true,
-                    detail,
-                    paused: false,
-                });
+                update_status(
+                    &app,
+                    &status_uia,
+                    &mut last_status,
+                    StatusEvent {
+                        channel: Channel::Uia,
+                        ok: true,
+                        detail,
+                        paused: false,
+                    },
+                );
 
                 if cfg.watchlist.is_empty() {
                     last.clear();
@@ -777,10 +906,16 @@ fn poll_loop(
                 let mut cur: HashMap<String, (String, String, u32)> = HashMap::new();
                 for it in items {
                     // P1-9：只匹配会话名；不再兜底匹配含消息预览的 raw_name
-                    let Some(w) = match_watch(&cfg.watchlist, &it.chat_name) else { continue };
+                    let Some(w) = match_watch(&cfg.watchlist, &it.chat_name) else {
+                        continue;
+                    };
                     let unread_now = it.unread.unwrap_or(0);
-                    cur.insert(it.chat_name.clone(), (it.sender.clone(), it.preview.clone(), unread_now));
-                    if let Some((prev_sender, prev_preview, prev_unread)) = last.get(&it.chat_name) {
+                    cur.insert(
+                        it.chat_name.clone(),
+                        (it.sender.clone(), it.preview.clone(), unread_now),
+                    );
+                    if let Some((prev_sender, prev_preview, prev_unread)) = last.get(&it.chat_name)
+                    {
                         // 变化判定（P1-4）：预览/发送者变化，或未读数增长；
                         // 时间文本已不在基准内，跨天重渲染不误报
                         let changed = *prev_sender != it.sender
@@ -828,12 +963,17 @@ fn poll_loop(
                 }
                 // 不清空基线：QQ 最小化/窗口不可见时 UIA 可能读不到，
                 // 保留上轮快照，恢复后可对比出期间的变化
-                update_status(&app, &status_uia, &mut last_status, StatusEvent {
-                    channel: Channel::Uia,
-                    ok: false,
-                    detail: format!("{e}（QQ 窗口不可见时暂停读取，恢复后自动继续）"),
-                    paused: false,
-                });
+                update_status(
+                    &app,
+                    &status_uia,
+                    &mut last_status,
+                    StatusEvent {
+                        channel: Channel::Uia,
+                        ok: false,
+                        detail: format!("{e}（QQ 窗口不可见时暂停读取，恢复后自动继续）"),
+                        paused: false,
+                    },
+                );
             }
         }
     }
@@ -845,7 +985,11 @@ fn poll_loop(
 fn take_emit_slot(map: &mut HashMap<String, (i64, Channel)>, key: &str, channel: Channel) -> bool {
     let now = now_millis();
     if let Some((t, ch)) = map.get(key) {
-        let window = if *ch == channel { DEDUP_SAME_CHANNEL_MS } else { DEDUP_CROSS_CHANNEL_MS };
+        let window = if *ch == channel {
+            DEDUP_SAME_CHANNEL_MS
+        } else {
+            DEDUP_CROSS_CHANNEL_MS
+        };
         if now - *t < window {
             return false;
         }
@@ -880,19 +1024,35 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let cfg = app.state::<SharedState>().config.read().unwrap().clone();
 
     let settings = MenuItem::with_id(app, "settings", "显示设置", true, None::<&str>)?;
-    let overlay = CheckMenuItem::with_id(app, "overlay", "显示悬浮窗", true, cfg.overlay_visible, None::<&str>)?;
+    let overlay = CheckMenuItem::with_id(
+        app,
+        "overlay",
+        "显示悬浮窗",
+        true,
+        cfg.overlay_visible,
+        None::<&str>,
+    )?;
     let pause = CheckMenuItem::with_id(app, "pause", "暂停监听", true, cfg.paused, None::<&str>)?;
     let win_items = build_opacity_items(app, "win", (cfg.opacity * 100.0).round() as i32)?;
     let txt_items = build_opacity_items(app, "txt", (cfg.text_opacity * 100.0).round() as i32)?;
-    let win_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
-        win_items.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>).collect();
-    let txt_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
-        txt_items.iter().map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>).collect();
+    let win_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = win_items
+        .iter()
+        .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
+    let txt_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = txt_items
+        .iter()
+        .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
+        .collect();
     let win_menu = Submenu::with_id_and_items(app, "win-opacity", "背景透明度", true, &win_refs)?;
     let txt_menu = Submenu::with_id_and_items(app, "txt-opacity", "文字透明度", true, &txt_refs)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&settings, &overlay, &win_menu, &txt_menu, &pause, &sep, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &settings, &overlay, &win_menu, &txt_menu, &pause, &sep, &quit,
+        ],
+    )?;
 
     app.manage(TrayItems {
         overlay: overlay.clone(),
@@ -928,8 +1088,12 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             id if id.starts_with("win") => {
                 // 托盘背景透明度档位：win20..win100
                 if let Ok(pct) = id[3..].parse::<i32>() {
-                    if OPACITY_LEVELS.iter().any(|l| (l * 100.0).round() as i32 == pct) {
-                        app.state::<SharedState>().config.write().unwrap().opacity = pct as f64 / 100.0;
+                    if OPACITY_LEVELS
+                        .iter()
+                        .any(|l| (l * 100.0).round() as i32 == pct)
+                    {
+                        app.state::<SharedState>().config.write().unwrap().opacity =
+                            pct as f64 / 100.0;
                         sync_all(app);
                     }
                 }
@@ -937,8 +1101,15 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
             id if id.starts_with("txt") => {
                 // 托盘文字透明度档位：txt20..txt100
                 if let Ok(pct) = id[3..].parse::<i32>() {
-                    if OPACITY_LEVELS.iter().any(|l| (l * 100.0).round() as i32 == pct) {
-                        app.state::<SharedState>().config.write().unwrap().text_opacity = pct as f64 / 100.0;
+                    if OPACITY_LEVELS
+                        .iter()
+                        .any(|l| (l * 100.0).round() as i32 == pct)
+                    {
+                        app.state::<SharedState>()
+                            .config
+                            .write()
+                            .unwrap()
+                            .text_opacity = pct as f64 / 100.0;
                         sync_all(app);
                     }
                 }
@@ -959,9 +1130,11 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     // 日志（P3-3）：release 落盘 Info（仅通道健康/错误等诊断信息，不含消息正文，NFR-1）；
     // debug 构建追加控制台输出便于开发排查。
-    let mut targets = vec![tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::LogDir {
-        file_name: Some("qwatcher".into()),
-    })];
+    let mut targets = vec![tauri_plugin_log::Target::new(
+        tauri_plugin_log::TargetKind::LogDir {
+            file_name: Some("qwatcher".into()),
+        },
+    )];
     #[cfg(debug_assertions)]
     targets.push(
         tauri_plugin_log::Target::new(tauri_plugin_log::TargetKind::Stdout)
@@ -1027,7 +1200,14 @@ pub fn run() {
                         .available_monitors()
                         .map(|ms| {
                             ms.iter()
-                                .map(|m| (m.position().x, m.position().y, m.size().width, m.size().height))
+                                .map(|m| {
+                                    (
+                                        m.position().x,
+                                        m.position().y,
+                                        m.size().width,
+                                        m.size().height,
+                                    )
+                                })
                                 .collect()
                         })
                         .unwrap_or_default();
@@ -1076,7 +1256,15 @@ pub fn run() {
             let d = geometry_dirty;
             thread::spawn(move || geometry_flush_loop(h, c, d));
 
-            thread::spawn(move || poll_loop(handle, shared_config, status_uia, status_notify, notify_gate));
+            thread::spawn(move || {
+                poll_loop(
+                    handle,
+                    shared_config,
+                    status_uia,
+                    status_notify,
+                    notify_gate,
+                )
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1155,7 +1343,10 @@ mod tests {
         // 精确命中
         assert_eq!(match_watch(&wl, "开黑小队").as_deref(), Some("开黑小队"));
         // 子串：会话名包含关注词
-        assert_eq!(match_watch(&wl, "[开黑小队]（五排）").as_deref(), Some("开黑小队"));
+        assert_eq!(
+            match_watch(&wl, "[开黑小队]（五排）").as_deref(),
+            Some("开黑小队")
+        );
         // 反向：关注词包含会话名（用户粘贴了带后缀的完整名）
         assert_eq!(match_watch(&wl, "开黑").as_deref(), Some("开黑小队"));
         // 不相关会话
@@ -1171,8 +1362,14 @@ mod tests {
 
     #[test]
     fn split_sender_cases() {
-        assert_eq!(split_sender("张三：你好"), ("张三".to_string(), "你好".to_string()));
-        assert_eq!(split_sender("李四: hi"), ("李四".to_string(), "hi".to_string()));
+        assert_eq!(
+            split_sender("张三：你好"),
+            ("张三".to_string(), "你好".to_string())
+        );
+        assert_eq!(
+            split_sender("李四: hi"),
+            ("李四".to_string(), "hi".to_string())
+        );
         // P3-9 回归：URL 不误拆出发送者
         assert_eq!(
             split_sender("https://example.com/a:b"),
@@ -1183,7 +1380,10 @@ mod tests {
         // 无冒号原样返回
         assert_eq!(split_sender("666"), (String::new(), "666".to_string()));
         // 空发送者（冒号开头）不拆
-        assert_eq!(split_sender("：正文"), (String::new(), "：正文".to_string()));
+        assert_eq!(
+            split_sender("：正文"),
+            (String::new(), "：正文".to_string())
+        );
     }
 
     #[test]

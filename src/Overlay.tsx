@@ -1,28 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-
-type AppConfig = {
-  config_version: number;
-  watchlist: string[];
-  opacity: number;
-  text_opacity: number;
-  font_size: number;
-  poll_interval_ms: number;
-  max_messages: number;
-  overlay_visible: boolean;
-  paused: boolean;
-  overlay_locked: boolean;
-  overlay_x: number | null;
-  overlay_y: number | null;
-  overlay_w: number | null;
-  overlay_h: number | null;
-  auto_hide_seconds: number;
-  performance_mode: boolean;
-};
-
-/// P3-9：后端直接给结构化 sender/text，前端不再二次解析（消灭 URL 误拆）
-type Msg = { chat: string; sender: string; text: string; at: number };
+import type { AppConfig, Msg } from "./types";
 
 const CHAT_COLORS = ["#8ab4f8", "#f28b82", "#fdd663", "#81c995", "#c58af9", "#78d9ec", "#fcad70", "#f5a3c7"];
 

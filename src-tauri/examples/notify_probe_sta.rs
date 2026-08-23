@@ -2,12 +2,12 @@
 //! RequestAccessAsync 需要 UI 线程/消息循环；此前 MTA+thread-park 挂起可能是线程模型问题而非打包标识问题）。
 //! 运行：cargo run --offline --example notify_probe_sta
 
-use windows::UI::Notifications::NotificationKinds;
-use windows::UI::Notifications::Management::UserNotificationListener;
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, GetMessageW, PeekMessageW, TranslateMessage, MSG, PM_NOREMOVE,
 };
+use windows::UI::Notifications::Management::UserNotificationListener;
+use windows::UI::Notifications::NotificationKinds;
 use windows_future::{AsyncStatus, IAsyncOperation};
 
 fn main() {
@@ -82,7 +82,10 @@ fn main() {
                                             if let Ok(it) = texts.First() {
                                                 while it.HasCurrent().unwrap_or(false) {
                                                     if let Ok(t) = it.Current() {
-                                                        print!("{} | ", t.Text().unwrap_or_default());
+                                                        print!(
+                                                            "{} | ",
+                                                            t.Text().unwrap_or_default()
+                                                        );
                                                     }
                                                     let _ = it.MoveNext();
                                                 }

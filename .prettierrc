@@ -1,0 +1,6 @@
+# P3-5：与现有手写风格保持一致（双缩进、保留双引号/分号习惯）
+printWidth: 120
+tabWidth: 2
+singleQuote: false
+semi: true
+endOfLine: lf

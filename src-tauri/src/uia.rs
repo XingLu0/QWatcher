@@ -98,22 +98,31 @@ fn find_descendant(
 }
 
 fn element_rect(ele: &UIElement) -> Option<(i32, i32, i32, i32)> {
-    ele.get_bounding_rectangle().ok().map(|r| {
-        (r.get_left(), r.get_top(), r.get_right(), r.get_bottom())
-    })
+    ele.get_bounding_rectangle()
+        .ok()
+        .map(|r| (r.get_left(), r.get_top(), r.get_right(), r.get_bottom()))
 }
 
 /// DFS 收集子树内的文本节点：所有非空 Text 控件 + classname 含角标特征的非文本节点。
 /// （真机实证：QQNT 会话项文本 classname 为空；未读角标走 q-badge 类名族，
 /// 可能以 Group 形态出现——只收 Text 会漏掉 Group 角标，故带特征类名的节点一并收集）
-fn collect_nodes(walker: &uiautomation::UITreeWalker, ele: &UIElement, depth_left: usize) -> Vec<TextNode> {
+fn collect_nodes(
+    walker: &uiautomation::UITreeWalker,
+    ele: &UIElement,
+    depth_left: usize,
+) -> Vec<TextNode> {
     let mut out = Vec::new();
     for child in walker.get_children(ele).unwrap_or_default() {
         let Ok(name) = child.get_name() else { continue };
         if !name.is_empty() {
             let classname = child.get_classname().unwrap_or_default();
             let is_text = matches!(child.get_control_type(), Ok(ControlType::Text));
-            let meta = format!("{} {}", classname, child.get_automation_id().unwrap_or_default()).to_lowercase();
+            let meta = format!(
+                "{} {}",
+                classname,
+                child.get_automation_id().unwrap_or_default()
+            )
+            .to_lowercase();
             if is_text || BADGE_CLASS_HINTS.iter().any(|h| meta.contains(h)) {
                 out.push(TextNode {
                     name,
@@ -133,7 +142,10 @@ fn collect_nodes(walker: &uiautomation::UITreeWalker, ele: &UIElement, depth_lef
 /// 查找 QQ 主窗口：枚举桌面顶层窗口（walker 直连，不用 matcher），
 /// 子树内含 "recent-contact" classname 者即为 QQNT 主窗口。
 /// （不能用标题匹配：NTQQ 标题是"活跃会话名·…等N个会话"，随操作变化）
-fn find_qq_window(uia: &UIAutomation, walker: &uiautomation::UITreeWalker) -> Result<UIElement, String> {
+fn find_qq_window(
+    uia: &UIAutomation,
+    walker: &uiautomation::UITreeWalker,
+) -> Result<UIElement, String> {
     let root = uia.get_root_element().map_err(|e| e.to_string())?;
     for w in walker.get_children(&root).unwrap_or_default() {
         let is_chrome_win = matches!(w.get_classname(), Ok(ref c) if c == "Chrome_WidgetWin_1")
@@ -278,7 +290,10 @@ fn classify_badge(node: &TextNode, item_rect: Option<(i32, i32, i32, i32)>) -> O
 
 /// 解析会话项节点：[群名, 时间, 发送者：, 预览..., 角标?] -> ConversationItem
 /// （替代旧 parse_item_texts：入参升级为带结构信息的 TextNode，P0-1）
-fn parse_item_nodes(nodes: &[TextNode], item_rect: Option<(i32, i32, i32, i32)>) -> ConversationItem {
+fn parse_item_nodes(
+    nodes: &[TextNode],
+    item_rect: Option<(i32, i32, i32, i32)>,
+) -> ConversationItem {
     let mut owned: Vec<TextNode> = nodes.to_vec();
     let mut unread: Option<u32> = None;
     if owned.len() > 1 {
@@ -352,14 +367,27 @@ pub fn dump_tree(max_depth: usize, max_children: usize) -> Result<String, String
         Ok(win) => {
             let mut out = Vec::new();
             let mut visited = 0usize;
-            walk_dump(&walker, &win, 0, max_depth, max_children, &mut visited, &mut out);
+            walk_dump(
+                &walker,
+                &win,
+                0,
+                max_depth,
+                max_children,
+                &mut visited,
+                &mut out,
+            );
             serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
         }
         Err(e) => {
             // 未找到 QQ：只列顶层窗口摘要，帮助确认 QQ 窗口是否暴露
             let root = uia.get_root_element().map_err(|e| e.to_string())?;
             let mut out = Vec::new();
-            for w in walker.get_children(&root).unwrap_or_default().into_iter().take(40) {
+            for w in walker
+                .get_children(&root)
+                .unwrap_or_default()
+                .into_iter()
+                .take(40)
+            {
                 out.push(NodeInfo {
                     depth: 0,
                     control_type: w
@@ -372,7 +400,10 @@ pub fn dump_tree(max_depth: usize, max_children: usize) -> Result<String, String
             }
             let mut obj = serde_json::Map::new();
             obj.insert("error".into(), serde_json::json!(e));
-            obj.insert("hint".into(), serde_json::json!("未找到 QQ 主窗口，以下为当前顶层窗口摘要（classname/name）"));
+            obj.insert(
+                "hint".into(),
+                serde_json::json!("未找到 QQ 主窗口，以下为当前顶层窗口摘要（classname/name）"),
+            );
             obj.insert("windows".into(), serde_json::json!(out));
             serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())
         }
@@ -403,7 +434,15 @@ fn walk_dump(
     });
     let children = walker.get_children(ele).unwrap_or_default();
     for child in children.into_iter().take(max_children) {
-        walk_dump(walker, &child, depth + 1, max_depth, max_children, visited, out);
+        walk_dump(
+            walker,
+            &child,
+            depth + 1,
+            max_depth,
+            max_children,
+            visited,
+            out,
+        );
     }
 }
 

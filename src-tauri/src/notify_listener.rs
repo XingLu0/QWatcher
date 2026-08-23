@@ -14,21 +14,21 @@
 //! 集合（保持"跳过存量"语义），但新通知直接丢弃，恢复后不补报。
 
 use std::collections::HashSet;
-use std::sync::mpsc::Sender;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
 
-use windows::UI::Notifications::NotificationKinds;
-use windows::UI::Notifications::UserNotification;
-use windows::UI::Notifications::Management::{
-    UserNotificationListener, UserNotificationListenerAccessStatus,
-};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, PeekMessageW, TranslateMessage, MSG, PM_REMOVE,
 };
+use windows::UI::Notifications::Management::{
+    UserNotificationListener, UserNotificationListenerAccessStatus,
+};
+use windows::UI::Notifications::NotificationKinds;
+use windows::UI::Notifications::UserNotification;
 use windows_future::{AsyncStatus, IAsyncOperation};
 
 /// 一条 QQ 通知（已解析）
@@ -69,7 +69,10 @@ pub fn spawn(
                 Err(reason) => {
                     attempt += 1;
                     let wait = backoff_secs(attempt);
-                    report(false, format!("{reason}；{wait}s 后自动重试（第 {attempt} 次）"));
+                    report(
+                        false,
+                        format!("{reason}；{wait}s 后自动重试（第 {attempt} 次）"),
+                    );
                     thread::sleep(Duration::from_secs(wait));
                 }
             }
@@ -97,7 +100,10 @@ unsafe fn run_session(
                 Ok(l) => break l,
                 Err(e) => {
                     attempt += 1;
-                    report(false, format!("通知通道初始化失败：Current（{e}），将自动重试"));
+                    report(
+                        false,
+                        format!("通知通道初始化失败：Current（{e}），将自动重试"),
+                    );
                     thread::sleep(Duration::from_secs(backoff_secs(attempt)));
                 }
             }
@@ -107,7 +113,10 @@ unsafe fn run_session(
         match listener.RequestAccessAsync() {
             Ok(o) => break o,
             Err(e) => {
-                report(false, format!("通知通道初始化失败：RequestAccessAsync（{e}），将自动重试"));
+                report(
+                    false,
+                    format!("通知通道初始化失败：RequestAccessAsync（{e}），将自动重试"),
+                );
                 thread::sleep(Duration::from_secs(backoff_secs(2)));
             }
         }
@@ -125,7 +134,9 @@ unsafe fn run_session(
         // 权限类失败慢速重试直到授权（用户在系统设置操作期间保持自愈能力）
         loop {
             thread::sleep(Duration::from_secs(30));
-            let Ok(op) = listener.RequestAccessAsync() else { continue };
+            let Ok(op) = listener.RequestAccessAsync() else {
+                continue;
+            };
             pump_until_done(&op);
             if op
                 .GetResults()
@@ -213,7 +224,9 @@ unsafe fn parse_texts(un: &UserNotification) -> Option<(String, String)> {
     let bindings = visual.Bindings().ok()?;
     let mut texts: Vec<String> = Vec::new();
     for b in bindings {
-        let Ok(els) = b.GetTextElements() else { continue };
+        let Ok(els) = b.GetTextElements() else {
+            continue;
+        };
         let Ok(it) = els.First() else { continue };
         while it.HasCurrent().unwrap_or(false) {
             if let Ok(t) = it.Current() {

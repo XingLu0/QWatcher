@@ -86,7 +86,9 @@ impl Default for AppConfig {
 fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     // app_config_dir = %APPDATA%/{identifier}，改用固定程序名目录 QWatcher（不含个人标识）
     let dir = app.path().app_config_dir().map_err(|e| e.to_string())?;
-    let base = dir.parent().ok_or_else(|| "无法定位配置根目录".to_string())?;
+    let base = dir
+        .parent()
+        .ok_or_else(|| "无法定位配置根目录".to_string())?;
     Ok(base.join("QWatcher").join("config.json"))
 }
 
