@@ -193,7 +193,9 @@ export default function Settings() {
   const lastSavedJson = useRef<string | null>(null);
 
   useEffect(() => {
-    getVersion().then(setVersion).catch(() => {});
+    getVersion()
+      .then(setVersion)
+      .catch(() => {});
     invoke<AppConfig>("get_config").then((c) => {
       setCfg(c);
       setWatchText(c.watchlist.join("\n"));
@@ -206,17 +208,11 @@ export default function Settings() {
     invoke<string | null>("get_shortcut_error").then(setShortcutErr);
     // P2-7：命中计数每 30s 刷新，辅助调优关注词
     const loadHits = () =>
-      invoke<[string, number][]>("get_watch_hits").then((list) =>
-        setHits(Object.fromEntries(list))
-      );
+      invoke<[string, number][]>("get_watch_hits").then((list) => setHits(Object.fromEntries(list)));
     loadHits();
     const hitTimer = window.setInterval(loadHits, 30_000);
-    const uS = listen<StatusEvt>("qq:status", (e) =>
-      setStatus((prev) => ({ ...prev, uia: e.payload }))
-    );
-    const uN = listen<StatusEvt>("qq:notify-status", (e) =>
-      setStatus((prev) => ({ ...prev, notify: e.payload }))
-    );
+    const uS = listen<StatusEvt>("qq:status", (e) => setStatus((prev) => ({ ...prev, uia: e.payload })));
+    const uN = listen<StatusEvt>("qq:notify-status", (e) => setStatus((prev) => ({ ...prev, notify: e.payload })));
     const u2 = listen<AppConfig>("config:updated", (e) => {
       // 自己刚保存触发的回声只忽略一次（比对后即清标记）
       if (lastSavedJson.current !== null && JSON.stringify(e.payload) === lastSavedJson.current) {
@@ -256,7 +252,10 @@ export default function Settings() {
     setWatchText(text);
     commit({
       ...cfg,
-      watchlist: text.split("\n").map((s) => s.trim()).filter(Boolean),
+      watchlist: text
+        .split("\n")
+        .map((s) => s.trim())
+        .filter(Boolean),
     });
   };
 
@@ -284,7 +283,10 @@ export default function Settings() {
 
   const addToWatch = (name: string) => {
     if (!name) return;
-    const list = watchText.split("\n").map((s) => s.trim()).filter(Boolean);
+    const list = watchText
+      .split("\n")
+      .map((s) => s.trim())
+      .filter(Boolean);
     if (!list.includes(name)) patchWatch([...list, name].join("\n"));
   };
 
@@ -301,9 +303,7 @@ export default function Settings() {
     }
     const combo = comboFromEvent(e);
     if (!combo) return;
-    const clash = SHORTCUT_ACTIONS.some(
-      (a) => a.key !== key && normCombo(cfg[a.key]) === normCombo(combo)
-    );
+    const clash = SHORTCUT_ACTIONS.some((a) => a.key !== key && normCombo(cfg[a.key]) === normCombo(combo));
     if (clash) {
       setScHint(`「${prettyCombo(combo)}」已绑定到其他动作，请换一个组合键。`);
       setRecording(null);
@@ -373,7 +373,10 @@ export default function Settings() {
             ))}
           </div>
         )}
-        <p className="hint">匹配只针对会话名称（英文不区分大小写），建议关键词不少于 2 个字符；标签为近 24h 命中次数，用于判断关注词过宽或从未命中。</p>
+        <p className="hint">
+          匹配只针对会话名称（英文不区分大小写），建议关键词不少于 2 个字符；标签为近 24h
+          命中次数，用于判断关注词过宽或从未命中。
+        </p>
         <div className="row">
           <button onClick={scan} disabled={scanning}>
             {scanning ? "扫描中…" : "扫描当前会话列表"}
@@ -451,7 +454,9 @@ export default function Settings() {
           suffix="秒"
           onChange={(v) => patch({ auto_hide_seconds: Math.min(300, Math.max(0, Math.round(v))) })}
         />
-        <p className="hint">锁定状态下每条消息超过设定秒数后渐隐移除（各条独立计时）；0 = 永不过期；解锁状态永不移除。</p>
+        <p className="hint">
+          锁定状态下每条消息超过设定秒数后渐隐移除（各条独立计时）；0 = 永不过期；解锁状态永不移除。
+        </p>
         <label className="check">
           <input
             type="checkbox"
@@ -482,7 +487,8 @@ export default function Settings() {
           <button onClick={() => invoke("reset_overlay_geometry")}>重置悬浮窗位置</button>
         </div>
         <p className="hint">
-          当前{cfg.overlay_locked ? "已锁定，鼠标完全穿透" : "已解锁，可拖动顶栏移动、拖边缘调整大小"}；位置大小自动记忆，跑出屏幕点「重置」找回。
+          当前{cfg.overlay_locked ? "已锁定，鼠标完全穿透" : "已解锁，可拖动顶栏移动、拖边缘调整大小"}
+          ；位置大小自动记忆，跑出屏幕点「重置」找回。
         </p>
       </section>
 
@@ -511,7 +517,10 @@ export default function Settings() {
         ))}
         {scHint && <div className="error">{scHint}</div>}
         {shortcutErr && <div className="error">{shortcutErr}</div>}
-        <p className="hint">点击键位框后按新组合键完成录制（需含 Ctrl/Shift/Alt/Super 至少一个修饰键），游戏内触发不抢焦点；注册失败多为组合被占用。</p>
+        <p className="hint">
+          点击键位框后按新组合键完成录制（需含 Ctrl/Shift/Alt/Super
+          至少一个修饰键），游戏内触发不抢焦点；注册失败多为组合被占用。
+        </p>
       </section>
 
       <section className="card subtle">
@@ -530,7 +539,9 @@ export default function Settings() {
           />
           开机自动启动（静默进入托盘，不弹窗口）
         </label>
-        <p className="hint">以当前程序路径写入注册表 Run 项；若安装路径含空格导致自启异常，请在「任务管理器 → 启动应用」检查对应条目。</p>
+        <p className="hint">
+          以当前程序路径写入注册表 Run 项；若安装路径含空格导致自启异常，请在「任务管理器 → 启动应用」检查对应条目。
+        </p>
       </section>
 
       <section className="card subtle">
@@ -544,14 +555,13 @@ export default function Settings() {
           通知中心通道（主力：实时、含完整消息内容）
         </label>
         <label className="check">
-          <input
-            type="checkbox"
-            checked={cfg.uia_enabled}
-            onChange={(e) => patch({ uia_enabled: e.target.checked })}
-          />
+          <input type="checkbox" checked={cfg.uia_enabled} onChange={(e) => patch({ uia_enabled: e.target.checked })} />
           会话列表通道 UIA（覆盖"当前打开的会话"——它们不产生系统通知）
         </label>
-        <p className="hint">建议两个通道都开启。UIA 依赖 QQ 无障碍接口，QQ 版本更新后可能暂时失效；关闭某通道后状态卡圆点变灰，重新勾选即恢复。</p>
+        <p className="hint">
+          建议两个通道都开启。UIA 依赖 QQ 无障碍接口，QQ
+          版本更新后可能暂时失效；关闭某通道后状态卡圆点变灰，重新勾选即恢复。
+        </p>
       </section>
 
       <section className="card subtle">
@@ -562,10 +572,7 @@ export default function Settings() {
             onClick={async () => {
               setExporting(true);
               try {
-                const stamp = new Date()
-                  .toISOString()
-                  .replace(/[:.]/g, "-")
-                  .slice(0, 19);
+                const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
                 const path = await invoke<string>("export_diagnostics", { stamp });
                 setExportPath(path);
               } catch (e) {
@@ -580,9 +587,7 @@ export default function Settings() {
           <button onClick={dumpTree}>导出 QQ 窗口 UI 树</button>
           {dump && <button onClick={() => navigator.clipboard?.writeText(dump)}>复制</button>}
         </div>
-        {exportPath && (
-          <p className="hint">已生成并打开所在文件夹：{exportPath}（发给开发者前可自行查看内容）</p>
-        )}
+        {exportPath && <p className="hint">已生成并打开所在文件夹：{exportPath}（发给开发者前可自行查看内容）</p>}
         {dump && <textarea className="dump" value={dump} readOnly rows={12} />}
         <p className="hint">诊断文件含版本、配置摘要、通道状态、QQ 树摘要与日志尾部，不含消息正文。</p>
       </section>

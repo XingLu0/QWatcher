@@ -77,9 +77,7 @@ export default function Overlay() {
     }
     const t = window.setInterval(() => {
       const cutoff = Date.now() - autoHide * 1000;
-      setMsgs((prev) =>
-        prev.some((m) => m.at < cutoff) ? prev.filter((m) => m.at >= cutoff) : prev
-      );
+      setMsgs((prev) => (prev.some((m) => m.at < cutoff) ? prev.filter((m) => m.at >= cutoff) : prev));
       setNowTick(Date.now());
     }, 400);
     return () => window.clearInterval(t);
@@ -132,23 +130,22 @@ export default function Overlay() {
       <div className="overlay-list">
         {/* 空态：仅关注列表为空时显示三步引导；已配置关注词且无消息 →
             不渲染任何元素，游戏画面零遮挡（存在感反馈交给解锁态拖动栏/设置页/托盘） */}
-        {visible.length === 0 &&
-          watchEmpty && (
-            // P2-9 首次引导：未配置关注词时给三步上手指引
-            <div className="overlay-guide">
-              <div className="guide-title">三步开始使用</div>
-              <div className="guide-step">1. 打开设置窗口</div>
-              <div className="guide-step">2. 点「扫描当前会话列表」</div>
-              <div className="guide-step">3. 对想盯的会话点「+ 关注」</div>
-              {locked ? (
-                <div className="guide-hint">当前已锁定：右键托盘图标 → 显示设置</div>
-              ) : (
-                <button className="bar-btn primary" onClick={() => invoke("show_main_window")}>
-                  打开设置
-                </button>
-              )}
-            </div>
-          )}
+        {visible.length === 0 && watchEmpty && (
+          // P2-9 首次引导：未配置关注词时给三步上手指引
+          <div className="overlay-guide">
+            <div className="guide-title">三步开始使用</div>
+            <div className="guide-step">1. 打开设置窗口</div>
+            <div className="guide-step">2. 点「扫描当前会话列表」</div>
+            <div className="guide-step">3. 对想盯的会话点「+ 关注」</div>
+            {locked ? (
+              <div className="guide-hint">当前已锁定：右键托盘图标 → 显示设置</div>
+            ) : (
+              <button className="bar-btn primary" onClick={() => invoke("show_main_window")}>
+                打开设置
+              </button>
+            )}
+          </div>
+        )}
         {visible.map((m, i) => {
           const key = `${m.at}-${i}`;
           return (

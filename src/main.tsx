@@ -9,7 +9,5 @@ import "./styles.css";
 const label = getCurrentWindow().label;
 
 createRoot(document.getElementById("root") as HTMLElement).render(
-  <React.StrictMode>
-    {label === "overlay" ? <Overlay /> : <Settings />}
-  </React.StrictMode>,
+  <React.StrictMode>{label === "overlay" ? <Overlay /> : <Settings />}</React.StrictMode>,
 );

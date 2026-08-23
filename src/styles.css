@@ -19,6 +19,7 @@
   --accent: #3565e0;
   --accent-hover: #2c55c4;
   --accent-weak: #eaf0ff;
+  --accent-border: #c9d8f7;
   /* 语义色：圆点/文字用深色、光圈用弱底，不再整块铺亮色 */
   --ok: #1d7a4f;
   --ok-dot: #2e9e63;
@@ -138,8 +139,14 @@ body {
 }
 
 @keyframes flash-in {
-  from { opacity: 0; transform: scale(0.9); }
-  to { opacity: 1; transform: none; }
+  from {
+    opacity: 0;
+    transform: scale(0.9);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
 }
 
 /* 卡片两级层级（Operate 模式：扫读优先）——
@@ -203,7 +210,9 @@ body {
   border-radius: var(--radius-sm);
   background: var(--surface);
   font: inherit;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .ctl-num:focus {
@@ -242,7 +251,9 @@ body {
   padding: 8px 10px;
   font: inherit;
   resize: vertical;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    box-shadow 0.15s ease;
 }
 
 .settings textarea:focus {
@@ -267,7 +278,11 @@ button {
   cursor: pointer;
   font: inherit;
   color: var(--text-1);
-  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.08s ease;
+  transition:
+    background 0.15s ease,
+    border-color 0.15s ease,
+    color 0.15s ease,
+    transform 0.08s ease;
 }
 
 button:hover {
@@ -323,7 +338,7 @@ button:focus-visible,
   padding: 2px 10px;
   border-radius: 999px;
   background: var(--accent-weak);
-  border: 1px solid var(--accent-border, #c9d8f7);
+  border: 1px solid var(--accent-border);
   font-size: 12px;
   color: var(--accent-hover);
 }
@@ -473,7 +488,10 @@ button:focus-visible,
   font-size: 13px;
   cursor: pointer;
   user-select: none;
-  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease,
+    color 0.15s ease;
 }
 
 .sc-combo:hover {
@@ -516,7 +534,9 @@ button:focus-visible,
   backdrop-filter: blur(16px) saturate(1.4);
   /* 真玻璃拟态：内侧高光模拟边缘折射 + 加深的 tinted 投影，
      否则暗壁纸上卡片边缘与背景融合（截图诊断结论） */
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .bar-title {
@@ -536,7 +556,9 @@ button:focus-visible,
   padding: 3px 10px;
   font-size: 12px;
   cursor: pointer;
-  transition: background 0.15s ease, transform 0.08s ease;
+  transition:
+    background 0.15s ease,
+    transform 0.08s ease;
 }
 
 .bar-btn:hover {
@@ -573,7 +595,9 @@ button:focus-visible,
   padding: 9px 12px;
   color: #e8eaed;
   backdrop-filter: blur(16px) saturate(1.4);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 8px 24px rgba(0, 0, 0, 0.35);
   animation: slide-in 0.18s ease-out;
   transition: opacity 0.45s ease-out;
 }
@@ -691,7 +715,9 @@ button:focus-visible,
   border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 12px;
   backdrop-filter: blur(16px) saturate(1.4);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.35);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.06),
+    0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .guide-title {
