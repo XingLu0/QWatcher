@@ -1282,6 +1282,8 @@ fn build_tray(app: &tauri::App) -> tauri::Result<()> {
 pub fn run() {
     // 日志（P3-3）：release 落盘 Info（仅通道健康/错误等诊断信息，不含消息正文，NFR-1）；
     // debug 构建追加控制台输出便于开发排查。
+    // （Stdout 目标仅在 debug 下 push，release 里 mut 会闲置，故压掉 unused_mut）
+    #[allow(unused_mut)]
     let mut targets = vec![tauri_plugin_log::Target::new(
         tauri_plugin_log::TargetKind::LogDir {
             file_name: Some("qwatcher".into()),
