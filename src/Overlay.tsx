@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
 type AppConfig = {
+  config_version: number;
   watchlist: string[];
   opacity: number;
   text_opacity: number;
@@ -16,9 +17,12 @@ type AppConfig = {
   overlay_y: number | null;
   overlay_w: number | null;
   overlay_h: number | null;
+  auto_hide_seconds: number;
+  performance_mode: boolean;
 };
 
-type Msg = { chat: string; preview: string; at: number };
+/// P3-9：后端直接给结构化 sender/text，前端不再二次解析（消灭 URL 误拆）
+type Msg = { chat: string; sender: string; text: string; at: number };
 
 const CHAT_COLORS = ["#8ab4f8", "#f28b82", "#fdd663", "#81c995", "#c58af9", "#78d9ec", "#fcad70", "#f5a3c7"];
 
@@ -29,17 +33,6 @@ function chatColor(name: string): string {
   return CHAT_COLORS[h % CHAT_COLORS.length];
 }
 
-/// 从原始聚合文本提取发送者与正文："群名, 张三: 你好" -> sender=张三
-function parseMsg(chat: string, raw: string): { sender: string | null; text: string } {
-  let rest = raw;
-  if (rest.startsWith(chat)) {
-    rest = rest.slice(chat.length).replace(/^[,，]\s*/, "");
-  }
-  const m = rest.match(/^([^:：]{1,20})[:：]\s*([\s\S]*)$/);
-  if (m && !/^\d+$/.test(m[1])) return { sender: m[1], text: m[2] };
-  return { sender: null, text: rest };
-}
-
 export default function Overlay() {
   const [msgs, setMsgs] = useState<Msg[]>([]);
   const [max, setMax] = useState(20);
@@ -47,6 +40,11 @@ export default function Overlay() {
   const [textOpacity, setTextOpacity] = useState(1);
   const [fontSize, setFontSize] = useState(14);
   const [locked, setLocked] = useState(false);
+  const [autoHide, setAutoHide] = useState(15);
+  const [perfMode, setPerfMode] = useState(false);
+  const [watchEmpty, setWatchEmpty] = useState(false);
+  // 逐条过期的时钟基准（400ms tick 驱动渐隐判定）
+  const [nowTick, setNowTick] = useState(Date.now());
   const maxRef = useRef(20);
 
   useEffect(() => {
@@ -56,6 +54,9 @@ export default function Overlay() {
       setTextOpacity(c.text_opacity);
       setFontSize(c.font_size);
       setLocked(c.overlay_locked);
+      setAutoHide(c.auto_hide_seconds);
+      setPerfMode(c.performance_mode);
+      setWatchEmpty(c.watchlist.length === 0);
       maxRef.current = c.max_messages;
     });
     const u1 = listen<Msg>("qq:new-message", (e) => {
@@ -68,6 +69,9 @@ export default function Overlay() {
       setTextOpacity(e.payload.text_opacity);
       setFontSize(e.payload.font_size);
       setLocked(e.payload.overlay_locked);
+      setAutoHide(e.payload.auto_hide_seconds);
+      setPerfMode(e.payload.performance_mode);
+      setWatchEmpty(e.payload.watchlist.length === 0);
       maxRef.current = e.payload.max_messages;
     });
     return () => {
@@ -76,12 +80,36 @@ export default function Overlay() {
     };
   }, []);
 
+  // FR-2（v2.3 逐条过期）：锁定态下每条消息显示超过 auto_hide_seconds 后
+  // 渐隐并从 state 移除——移除即可被 GC，数组另有 max_messages 上限，无累积
+  // 占用；解锁态永不清理（正在交互阅读）。400ms tick 仅在锁定且有消息时运行；
+  // 无过期时返回原引用避免无谓重渲染。auto_hide_seconds=0 表示永不。
+  useEffect(() => {
+    if (!locked || autoHide <= 0 || msgs.length === 0) {
+      return;
+    }
+    const t = window.setInterval(() => {
+      const cutoff = Date.now() - autoHide * 1000;
+      setMsgs((prev) =>
+        prev.some((m) => m.at < cutoff) ? prev.filter((m) => m.at >= cutoff) : prev
+      );
+      setNowTick(Date.now());
+    }, 400);
+    return () => window.clearInterval(t);
+  }, [locked, autoHide, msgs]);
+
   const lock = () => invoke("set_overlay_interactive", { interactive: false });
   const clear = () => setMsgs([]);
 
+  // 渲染侧派生可见列表：state 清理是 400ms 粒度，这里再滤一次保证到期卡片
+  // 不闪现；剩余寿命 < 450ms 的加 .expiring 触发 CSS 渐隐（与过渡时长对应）
+  const ttlMs = autoHide * 1000;
+  const expiringOn = locked && autoHide > 0;
+  const visible = expiringOn ? msgs.filter((m) => nowTick - m.at < ttlMs) : msgs;
+
   return (
     <div
-      className="overlay"
+      className={"overlay" + (perfMode ? " perf" : "")}
       style={{
         ["--opacity" as string]: opacity,
         ["--text-opacity" as string]: textOpacity,
@@ -104,30 +132,48 @@ export default function Overlay() {
         </div>
       )}
       <div className="overlay-list">
-        {msgs.length === 0 && <div className="overlay-empty">等待新消息…</div>}
-        {msgs.map((m, i) => {
-          const { sender, text } = parseMsg(m.chat, m.preview);
-          return (
-            <div className="msg-card" key={`${m.at}-${i}`}>
-              <div className="msg-head">
-                <span className="msg-chat" style={{ color: chatColor(m.chat) }}>
-                  {m.chat}
-                </span>
-                <span className="msg-time">
-                  {new Date(m.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
-                </span>
-              </div>
-              <div className="msg-body">
-                {sender && <span className="msg-sender">{sender}: </span>}
-                <span className="msg-text">{text}</span>
-              </div>
+        {visible.length === 0 &&
+          (watchEmpty ? (
+            // P2-9 首次引导：未配置关注词时给三步上手指引
+            <div className="overlay-guide">
+              <div className="guide-title">三步开始使用</div>
+              <div className="guide-step">1. 打开设置窗口</div>
+              <div className="guide-step">2. 点「扫描当前会话列表」</div>
+              <div className="guide-step">3. 对想盯的会话点「+ 关注」</div>
+              {locked ? (
+                <div className="guide-hint">当前已锁定：右键托盘图标 → 显示设置</div>
+              ) : (
+                <button className="bar-btn primary" onClick={() => invoke("show_main_window")}>
+                  打开设置
+                </button>
+              )}
             </div>
-          );
-        })}
+          ) : (
+            <div className="overlay-empty">等待新消息…</div>
+          ))}
+        {visible.map((m, i) => (
+          <div
+            className={"msg-card" + (expiringOn && ttlMs - (nowTick - m.at) < 450 ? " expiring" : "")}
+            key={`${m.at}-${i}`}
+          >
+            <div className="msg-head">
+              <span className="msg-chat" style={{ color: chatColor(m.chat) }}>
+                {m.chat}
+              </span>
+              <span className="msg-time">
+                {new Date(m.at).toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })}
+              </span>
+            </div>
+            <div className="msg-body">
+              {m.sender && <span className="msg-sender">{m.sender}: </span>}
+              <span className="msg-text">{m.text}</span>
+            </div>
+          </div>
+        ))}
       </div>
-      {msgs.length > 0 && (
+      {visible.length > 0 && (
         <div className="overlay-count">
-          {msgs.length} / {max}
+          {visible.length} / {max}
         </div>
       )}
     </div>

@@ -29,7 +29,7 @@ fn main() {
             }
             Err(e) => {
                 eprintln!("[sta] Current 失败: {e}");
-                let _ = CoUninitialize();
+                CoUninitialize();
                 return;
             }
         };
@@ -39,7 +39,7 @@ fn main() {
             Ok(o) => o,
             Err(e) => {
                 eprintln!("[sta] RequestAccessAsync 调用失败: {e}");
-                let _ = CoUninitialize();
+                CoUninitialize();
                 return;
             }
         };
@@ -55,7 +55,7 @@ fn main() {
             Ok(o) => o,
             Err(e) => {
                 eprintln!("[sta] GetNotificationsAsync 调用失败: {e}");
-                let _ = CoUninitialize();
+                CoUninitialize();
                 return;
             }
         };
@@ -79,7 +79,7 @@ fn main() {
                                 if let Ok(bindings) = visual.Bindings() {
                                     for b in bindings {
                                         if let Ok(texts) = b.GetTextElements() {
-                                            if let Ok(mut it) = texts.First() {
+                                            if let Ok(it) = texts.First() {
                                                 while it.HasCurrent().unwrap_or(false) {
                                                     if let Ok(t) = it.Current() {
                                                         print!("{} | ", t.Text().unwrap_or_default());
@@ -99,7 +99,7 @@ fn main() {
             Err(e) => eprintln!("[sta] GetNotifications 结果: {e}"),
         }
 
-        let _ = CoUninitialize();
+        CoUninitialize();
     }
 }
 

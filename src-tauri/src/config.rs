@@ -1,12 +1,20 @@
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
+
+/// 当前配置结构版本。v2：M2 新增快捷键/淡出/通道开关等字段。
+/// 全部字段 serde(default)，旧版配置文件读取时缺失字段自动补默认值，
+/// 无需迁移逻辑——版本号仅作标记（NFR-3：任何升级不得静默丢弃用户配置）。
+pub const CONFIG_VERSION: u32 = 2;
 
 /// 应用配置（本地 JSON，不上传不联网）
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct AppConfig {
+    /// 配置结构版本
+    pub config_version: u32,
     /// 关注的群/好友关键词（与列表项名称做包含匹配）
     pub watchlist: Vec<String>,
     /// 消息卡片背景不透明度 0.0 ~ 1.0
@@ -30,11 +38,27 @@ pub struct AppConfig {
     pub overlay_y: Option<i32>,
     pub overlay_w: Option<u32>,
     pub overlay_h: Option<u32>,
+    // ---- M2 新增 ----
+    /// 显示/隐藏悬浮窗全局快捷键（"Ctrl+Shift+Q"；空串=禁用）
+    pub shortcut_toggle_overlay: String,
+    /// 锁定/解锁悬浮窗快捷键（"Ctrl+Shift+L"；空串=禁用）
+    pub shortcut_toggle_lock: String,
+    /// 暂停/恢复监听快捷键（"Ctrl+Shift+P"；空串=禁用）
+    pub shortcut_toggle_pause: String,
+    /// 消息自动淡出秒数；0 = 永不淡出（FR-2）
+    pub auto_hide_seconds: u32,
+    /// 通知中心通道开关（P2-11）
+    pub notify_enabled: bool,
+    /// UIA 会话列表通道开关（P2-11）
+    pub uia_enabled: bool,
+    /// 性能模式：关闭毛玻璃 backdrop-filter（P2-12，低配机/核显建议开启）
+    pub performance_mode: bool,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            config_version: CONFIG_VERSION,
             watchlist: vec![],
             opacity: 0.85,
             text_opacity: 1.0,
@@ -48,6 +72,13 @@ impl Default for AppConfig {
             overlay_y: None,
             overlay_w: None,
             overlay_h: None,
+            shortcut_toggle_overlay: "Ctrl+Shift+Q".into(),
+            shortcut_toggle_lock: "Ctrl+Shift+L".into(),
+            shortcut_toggle_pause: "Ctrl+Shift+P".into(),
+            auto_hide_seconds: 15,
+            notify_enabled: true,
+            uia_enabled: true,
+            performance_mode: false,
         }
     }
 }
@@ -59,21 +90,52 @@ fn config_path(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(base.join("QWatcher").join("config.json"))
 }
 
-pub fn load(app: &AppHandle) -> AppConfig {
-    let Ok(path) = config_path(app) else {
-        return AppConfig::default();
-    };
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+fn backup_path(path: &Path) -> PathBuf {
+    let ts = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    path.with_extension(format!("json.bak-{ts}"))
 }
 
+/// 读取配置。文件不存在（首次运行）静默返回默认值；
+/// 解析失败视为损坏：备份坏文件为 config.json.bak-<时间戳> 并返回警告文本，
+/// 由调用方展示给用户——绝不静默丢弃用户的关注列表。
+pub fn load_with_warning(app: &AppHandle) -> (AppConfig, Option<String>) {
+    let Ok(path) = config_path(app) else {
+        return (AppConfig::default(), None);
+    };
+    let Ok(s) = fs::read_to_string(&path) else {
+        // 无文件 = 首次运行，属正常路径
+        return (AppConfig::default(), None);
+    };
+    match serde_json::from_str::<AppConfig>(&s) {
+        Ok(cfg) => (cfg, None),
+        Err(e) => {
+            let bak = backup_path(&path);
+            let note = match fs::copy(&path, &bak) {
+                Ok(_) => format!("，坏文件已备份为 {}", bak.display()),
+                Err(_) => "，坏文件备份失败".to_string(),
+            };
+            (
+                AppConfig::default(),
+                Some(format!(
+                    "配置文件已损坏（{e}）{note}，本次启动使用默认设置，原关注列表可在备份文件中找回。路径：{}",
+                    path.display()
+                )),
+            )
+        }
+    }
+}
+
+/// 原子写入：先写临时文件再 rename 替换，避免进程被杀/断电留下半截 JSON。
 pub fn save(app: &AppHandle, cfg: &AppConfig) -> Result<(), String> {
     let path = config_path(app)?;
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let s = serde_json::to_string_pretty(cfg).map_err(|e| e.to_string())?;
-    fs::write(path, s).map_err(|e| e.to_string())
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, s).map_err(|e| e.to_string())?;
+    fs::rename(&tmp, &path).map_err(|e| e.to_string())
 }

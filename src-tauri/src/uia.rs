@@ -10,10 +10,21 @@
 //! 实测 uiautomation 0.25 的 UIMatcher::depth(N) 只能到达 from 的第 N-1 层后代
 //! （search 从 depth=1 起算、`depth < self.depth` 才下潜、from 自身被 is_matched 排除），
 //! depth(1) 永远返回空结果。walker 遍历与 dump_tree 同机制，已在真实环境实证。
+//!
+//! P0-1（PRD v2.1）：末尾纯数字文本不再无条件当作未读角标——改为四级判定
+//! （元数据特征 → 几何结构 → 无法确认则保留为消息文本），避免吞掉 "666"/"233"
+//! 这类高频真实消息。
 
 use serde::Serialize;
 use uiautomation::types::ControlType;
 use uiautomation::{UIAutomation, UIElement};
+
+/// 未读角标节点的 classname/automation_id 特征（小写包含匹配）。
+/// 依据 2026-08-22 真机 UI 树实证：QQNT 设计体系角标类名为 q-badge 族
+/// （实证样本：顶栏 "+" 按钮的 "q-badge q-badge__red plus-panel-badge"）；
+/// 会话项内文本节点 classname 均为空，故角标只能靠该类名族或几何位置识别。
+/// QQ 改版后用设置页「导出 UI 树」重新实证，在此收紧/扩充。
+const BADGE_CLASS_HINTS: [&str; 2] = ["badge", "unread"];
 
 /// 一条会话（来自 QQ 会话列表的结构化解析结果）
 #[derive(Serialize, Clone, Debug)]
@@ -26,10 +37,34 @@ pub struct ConversationItem {
     pub preview: String,
     /// 时间文本（如 "20:01"、"昨天"）
     pub time: String,
-    /// 全部文本 join（不含未读角标；关注列表 contains 匹配兜底）
+    /// 全部文本 join（不含未读角标）。仅用于调试日志：
+    /// 匹配（P1-9）与 diff 基准（P1-4）均已改用结构化字段，不再使用本值。
     pub raw_name: String,
-    /// 未读角标数（"3"/"99+"），无角标为 None
+    /// 未读角标数（"3"/"99+"）；无角标或无法确认为 None
     pub unread: Option<u32>,
+}
+
+/// 会话项内收集到的一个文本节点（含判定角标所需的结构信息，P0-1）
+#[derive(Clone, Debug)]
+pub struct TextNode {
+    /// 节点可见文本（非空）
+    pub name: String,
+    pub classname: String,
+    pub automation_id: String,
+    /// 屏幕矩形 (left, top, right, bottom)；读取失败为 None
+    pub rect: Option<(i32, i32, i32, i32)>,
+}
+
+impl TextNode {
+    #[cfg(test)]
+    fn simple(name: &str) -> Self {
+        Self {
+            name: name.to_string(),
+            classname: String::new(),
+            automation_id: String::new(),
+            rect: None,
+        }
+    }
 }
 
 /// classname 是否含 "recent-contact"（QQNT 会话列表/会话项独有前缀）
@@ -62,19 +97,34 @@ fn find_descendant(
     None
 }
 
-/// DFS 收集子树内所有 Text 控件的非空 name
-fn collect_texts(walker: &uiautomation::UITreeWalker, ele: &UIElement, depth_left: usize) -> Vec<String> {
+fn element_rect(ele: &UIElement) -> Option<(i32, i32, i32, i32)> {
+    ele.get_bounding_rectangle().ok().map(|r| {
+        (r.get_left(), r.get_top(), r.get_right(), r.get_bottom())
+    })
+}
+
+/// DFS 收集子树内的文本节点：所有非空 Text 控件 + classname 含角标特征的非文本节点。
+/// （真机实证：QQNT 会话项文本 classname 为空；未读角标走 q-badge 类名族，
+/// 可能以 Group 形态出现——只收 Text 会漏掉 Group 角标，故带特征类名的节点一并收集）
+fn collect_nodes(walker: &uiautomation::UITreeWalker, ele: &UIElement, depth_left: usize) -> Vec<TextNode> {
     let mut out = Vec::new();
     for child in walker.get_children(ele).unwrap_or_default() {
-        if matches!(child.get_control_type(), Ok(ControlType::Text)) {
-            if let Ok(n) = child.get_name() {
-                if !n.is_empty() {
-                    out.push(n);
-                }
+        let Ok(name) = child.get_name() else { continue };
+        if !name.is_empty() {
+            let classname = child.get_classname().unwrap_or_default();
+            let is_text = matches!(child.get_control_type(), Ok(ControlType::Text));
+            let meta = format!("{} {}", classname, child.get_automation_id().unwrap_or_default()).to_lowercase();
+            if is_text || BADGE_CLASS_HINTS.iter().any(|h| meta.contains(h)) {
+                out.push(TextNode {
+                    name,
+                    classname,
+                    automation_id: child.get_automation_id().unwrap_or_default(),
+                    rect: element_rect(&child),
+                });
             }
         }
         if depth_left > 0 {
-            out.extend(collect_texts(walker, &child, depth_left - 1));
+            out.extend(collect_nodes(walker, &child, depth_left - 1));
         }
     }
     out
@@ -129,12 +179,13 @@ fn read_from_pane(uia: &UIAutomation, pane: &UIElement) -> Result<Vec<Conversati
 
     let mut result = Vec::new();
     for item in items {
+        let item_rect = element_rect(&item);
         // 项内 Text：群名/时间/发送者/预览（item→content→Text 共 2 层，留余量到 3）
-        let texts = collect_texts(&walker, &item, 3);
-        if texts.is_empty() {
+        let nodes = collect_nodes(&walker, &item, 3);
+        if nodes.is_empty() {
             continue;
         }
-        result.push(parse_item_texts(&texts));
+        result.push(parse_item_nodes(&nodes, item_rect));
     }
     if result.is_empty() {
         return Err("会话列表为空或 QQ UI 结构已变化（请用导出 UI 树功能排查）".to_string());
@@ -167,21 +218,24 @@ impl ConversationReader {
     }
 }
 
-/// 判断文本是否为时间（"20:01"、"昨天"、"星期三" 等）
+/// 判断文本是否为时间（"20:01"、"昨天"、"星期三"、"周五" 等）。
+/// 原实现对 "周五"（按字节长度判定）漏判，导致跨天时间文本混入预览、
+/// 触发 P1-4 要防的误报；改为按字符数限定，且长句中的相对日期词不再误判为时间。
 fn is_time_text(s: &str) -> bool {
     let t = s.trim();
     if t.is_empty() {
         return false;
     }
-    let byte_len = t.len();
-    if byte_len <= 6 && t.contains(':') && t.chars().all(|c| c.is_ascii_digit() || c == ':') {
+    if t.len() <= 6 && t.contains(':') && t.chars().all(|c| c.is_ascii_digit() || c == ':') {
         return true;
     }
-    t.contains("昨天") || t.contains("星期") || t.contains("周") && byte_len <= 4
+    let char_count = t.chars().count();
+    // 短标签才算时间："周五"/"周三"算；"下周一起"（4 字）与长句不算
+    (t.contains("昨天") || t.contains("今天") || t.contains("星期") || t.contains('周'))
+        && char_count <= 3
 }
 
-/// 未读角标文本判定："3" / "99+" -> 未读数；其余返回 None。
-/// （修复：角标数字曾被当作消息内容混入预览末尾）
+/// 未读角标文本模式："3" / "99+" -> 未读数；其余返回 None（纯文本形态判断）
 fn parse_badge(s: &str) -> Option<u32> {
     let t = s.trim();
     let (digits, plus) = match t.strip_suffix('+') {
@@ -197,19 +251,44 @@ fn parse_badge(s: &str) -> Option<u32> {
     }
 }
 
-/// 解析会话项文本：[群名, 时间, 发送者：, 预览..., 角标?] -> ConversationItem
-fn parse_item_texts(texts: &[String]) -> ConversationItem {
-    // 末尾的纯数字/"N+"文本是未读角标，单独取出，不进预览与比对文本
-    let mut owned: Vec<String> = texts.to_vec();
+/// 判定会话项末尾节点是否为未读角标（四级判定，P0-1）：
+/// ① 文本本身必须像角标（"3"/"99+"），否则任何层级都不成立；
+/// ② 元数据：classname/automation_id 含已知角标特征（BADGE_CLASS_HINTS）；
+/// ③ 几何结构：位于会话项右侧区域且尺寸很小；
+/// ④ 兜底：无法确认时**不当角标、保留为消息文本**——宁可多显示一条数字消息，
+///    也不吞掉真实内容并把未读数记错（真机角标特征待导出 UI 树实证后收紧②）。
+fn classify_badge(node: &TextNode, item_rect: Option<(i32, i32, i32, i32)>) -> Option<u32> {
+    let count = parse_badge(&node.name)?;
+    let meta = format!("{} {}", node.classname, node.automation_id).to_lowercase();
+    if BADGE_CLASS_HINTS.iter().any(|h| meta.contains(h)) {
+        return Some(count);
+    }
+    if let (Some((il, it_, ir, ib)), Some((nl, nt, nr, nb))) = (item_rect, node.rect) {
+        let item_w = (ir - il).max(1);
+        let item_h = (ib - it_).max(1);
+        let in_right_zone = nl >= il + item_w * 6 / 10;
+        let small_enough =
+            (nr - nl) <= (item_w / 4).max(60) && (nb - nt) <= (item_h * 4 / 5).max(44);
+        if in_right_zone && small_enough {
+            return Some(count);
+        }
+    }
+    None
+}
+
+/// 解析会话项节点：[群名, 时间, 发送者：, 预览..., 角标?] -> ConversationItem
+/// （替代旧 parse_item_texts：入参升级为带结构信息的 TextNode，P0-1）
+fn parse_item_nodes(nodes: &[TextNode], item_rect: Option<(i32, i32, i32, i32)>) -> ConversationItem {
+    let mut owned: Vec<TextNode> = nodes.to_vec();
     let mut unread: Option<u32> = None;
     if owned.len() > 1 {
-        if let Some(n) = owned.last().and_then(|s| parse_badge(s)) {
+        if let Some(n) = classify_badge(owned.last().unwrap(), item_rect) {
             unread = Some(n);
             owned.pop();
         }
     }
-    let texts = &owned;
 
+    let texts: Vec<String> = owned.iter().map(|t| t.name.clone()).collect();
     let chat_name = texts.first().cloned().unwrap_or_default();
     let mut time = String::new();
     let mut sender = String::new();
@@ -325,5 +404,118 @@ fn walk_dump(
     let children = walker.get_children(ele).unwrap_or_default();
     for child in children.into_iter().take(max_children) {
         walk_dump(walker, &child, depth + 1, max_depth, max_children, visited, out);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_badge_patterns() {
+        assert_eq!(parse_badge("3"), Some(3));
+        assert_eq!(parse_badge("99+"), Some(99));
+        assert_eq!(parse_badge(" 12 "), Some(12));
+        assert_eq!(parse_badge(""), None);
+        assert_eq!(parse_badge("abc"), None);
+        assert_eq!(parse_badge("1000+"), None); // 超 3 位不是角标形态
+    }
+
+    #[test]
+    fn is_time_text_cases() {
+        assert!(is_time_text("20:01"));
+        assert!(is_time_text("昨天"));
+        assert!(is_time_text("星期三"));
+        assert!(is_time_text("周五"));
+        assert!(!is_time_text(""));
+        assert!(!is_time_text("开黑小队"));
+        assert!(!is_time_text("下周一起")); // 4 字，不是时间标签
+        assert!(!is_time_text("星期天聚会的照片发我")); // 长句中的相对日期词不算时间
+    }
+
+    #[test]
+    fn parse_standard_item() {
+        let nodes = vec![
+            TextNode::simple("开黑小队"),
+            TextNode::simple("20:01"),
+            TextNode::simple("张三："),
+            TextNode::simple("今晚八点集合"),
+            TextNode::simple("3"),
+        ];
+        // 末尾纯数字但无元数据/几何佐证 → 保留为消息（P0-1 核心）
+        let item = parse_item_nodes(&nodes, None);
+        assert_eq!(item.chat_name, "开黑小队");
+        assert_eq!(item.time, "20:01");
+        assert_eq!(item.sender, "张三");
+        assert_eq!(item.preview, "今晚八点集合3"); // 数字留在预览，不被吞
+        assert_eq!(item.unread, None);
+    }
+
+    #[test]
+    fn parse_badge_with_metadata_hint() {
+        let mut badge = TextNode::simple("3");
+        badge.classname = "recent-contact-item__unreadBadge".into();
+        let nodes = vec![
+            TextNode::simple("开黑小队"),
+            TextNode::simple("20:01"),
+            TextNode::simple("张三："),
+            TextNode::simple("今晚八点集合"),
+            badge,
+        ];
+        let item = parse_item_nodes(&nodes, None);
+        assert_eq!(item.unread, Some(3));
+        assert_eq!(item.preview, "今晚八点集合");
+    }
+
+    #[test]
+    fn parse_badge_by_geometry() {
+        // 无元数据，但节点位于项右侧且很小 → 几何层级判为角标
+        let mut badge = TextNode::simple("5");
+        badge.rect = Some((280, 10, 296, 26));
+        let nodes = vec![
+            TextNode::simple("开黑小队"),
+            TextNode::simple("20:01"),
+            TextNode::simple("张三："),
+            TextNode::simple("今晚八点集合"),
+            badge,
+        ];
+        let item = parse_item_nodes(&nodes, Some((0, 0, 300, 60)));
+        assert_eq!(item.unread, Some(5));
+        assert_eq!(item.preview, "今晚八点集合");
+    }
+
+    #[test]
+    fn parse_numeric_message_kept() {
+        // "666" 作为最后一条消息：无元数据无几何 → 必须保留（回归 P0-1）
+        let nodes = vec![
+            TextNode::simple("摸鱼群"),
+            TextNode::simple("20:01"),
+            TextNode::simple("李四："),
+            TextNode::simple("这波操作"),
+            TextNode::simple("666"),
+        ];
+        let item = parse_item_nodes(&nodes, None);
+        assert_eq!(item.unread, None);
+        assert_eq!(item.preview, "这波操作666");
+    }
+
+    #[test]
+    fn parse_no_sender_and_no_time() {
+        let nodes = vec![TextNode::simple("好友"), TextNode::simple("在吗")];
+        let item = parse_item_nodes(&nodes, None);
+        assert_eq!(item.chat_name, "好友");
+        assert_eq!(item.sender, "");
+        assert_eq!(item.preview, "在吗");
+        assert_eq!(item.time, "");
+    }
+
+    #[test]
+    fn parse_plus_badge_capped() {
+        let mut badge = TextNode::simple("99+");
+        badge.classname = "x-unread".into();
+        let nodes = vec![TextNode::simple("群"), TextNode::simple("a"), badge];
+        let item = parse_item_nodes(&nodes, None);
+        assert_eq!(item.unread, Some(99));
+        assert_eq!(item.preview, "a");
     }
 }
