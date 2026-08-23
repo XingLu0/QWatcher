@@ -1,3 +1,39 @@
+/* ============================================================
+   QWatcher 设计令牌（v2.6 UI 精修，taste-skill 审计 × impeccable Operate 模式）
+   浅色精修方向：全部硬编码色收敛于此，未来做暗色主题只需替换本组变量。
+   原则：灰阶统一冷灰系；品牌蓝降饱和（<80%）单一强调色；阴影用暖灰
+   tinted 替代纯黑；圆角分级（容器大、控件小）；语义色只做弱底深字。
+   ============================================================ */
+:root {
+  /* 表面 */
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --border: #e4e7ec;
+  --border-strong: #d3d8e0;
+  /* 文字三级 */
+  --text-1: #1a1d24;
+  --text-2: #5c6470;
+  --text-3: #8b93a1;
+  /* 品牌蓝（降饱和） */
+  --accent: #3565e0;
+  --accent-hover: #2c55c4;
+  --accent-weak: #eaf0ff;
+  /* 语义色：圆点/文字用深色、光圈用弱底，不再整块铺亮色 */
+  --ok: #1d7a4f;
+  --ok-dot: #2e9e63;
+  --ok-weak: #ecf5f0;
+  --bad: #b3261e;
+  --bad-weak: #fdeeec;
+  /* 圆角分级：容器大、控件小 */
+  --radius-lg: 14px;
+  --radius-md: 10px;
+  --radius-sm: 8px;
+  /* 暖灰 tinted shadow（与背景同色相，替代纯黑） */
+  --shadow-card: 0 1px 2px rgba(23, 26, 33, 0.04), 0 4px 12px rgba(23, 26, 33, 0.05);
+  --shadow-subtle: 0 1px 2px rgba(23, 26, 33, 0.03);
+}
+
 * {
   box-sizing: border-box;
   margin: 0;
@@ -14,15 +50,26 @@ body,
 body {
   font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
   font-size: 14px;
+  line-height: 1.6;
+  color: var(--text-1);
+}
+
+/* 数值类内容统一等宽数字：计数/时间戳/版本号对齐不跳动 */
+.ctl-num,
+.msg-time,
+.hit-chip,
+.ver-badge {
+  font-variant-numeric: tabular-nums;
 }
 
 /* ---------------- 设置窗口 ---------------- */
 
 .settings {
   min-height: 100%;
-  background: #f4f5f7;
-  color: #222;
-  padding: 20px 24px 40px;
+  background: var(--bg);
+  color: var(--text-1);
+  /* 光学留白：底部略大于顶部（taste-skill 对称内边距修正） */
+  padding: 22px 24px 48px;
   overflow-y: auto;
 }
 
@@ -44,14 +91,14 @@ body {
 .settings::-webkit-scrollbar-thumb,
 .settings textarea::-webkit-scrollbar-thumb,
 .conv-list::-webkit-scrollbar-thumb {
-  background: rgba(0, 0, 0, 0.18);
+  background: rgba(23, 26, 33, 0.16);
   border-radius: 4px;
 }
 
 .settings::-webkit-scrollbar-thumb:hover,
 .settings textarea::-webkit-scrollbar-thumb:hover,
 .conv-list::-webkit-scrollbar-thumb:hover {
-  background: rgba(0, 0, 0, 0.28);
+  background: rgba(23, 26, 33, 0.28);
 }
 
 .settings::-webkit-scrollbar-track,
@@ -62,7 +109,9 @@ body {
 
 .settings h1 {
   font-size: 20px;
-  margin-bottom: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  margin-bottom: 18px;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -70,10 +119,10 @@ body {
 
 .saved-flash {
   font-size: 12px;
-  font-weight: normal;
-  color: #177245;
-  background: #e8f7ee;
-  border-radius: 10px;
+  font-weight: 500;
+  color: var(--ok);
+  background: var(--ok-weak);
+  border-radius: 999px;
   padding: 2px 10px;
   animation: flash-in 0.2s ease-out;
 }
@@ -81,10 +130,10 @@ body {
 /* 标题旁版本徽标 */
 .ver-badge {
   font-size: 12px;
-  font-weight: normal;
-  color: #777;
-  background: #ebebee;
-  border-radius: 10px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: var(--surface-2);
+  border-radius: 999px;
   padding: 2px 10px;
 }
 
@@ -93,57 +142,113 @@ body {
   to { opacity: 1; transform: none; }
 }
 
+/* 卡片两级层级（Operate 模式：扫读优先）——
+   主要卡白底 + 投影承载核心信息；次要卡沉入页面底的浅灰面，只留轮廓 */
 .card {
-  background: #fff;
-  border-radius: 10px;
-  padding: 16px;
+  background: var(--surface);
+  border-radius: var(--radius-lg);
+  padding: 16px 18px;
   margin-bottom: 14px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+  box-shadow: var(--shadow-card);
+}
+
+.card.subtle {
+  background: var(--surface-2);
+  box-shadow: var(--shadow-subtle);
 }
 
 .card h2 {
-  font-size: 15px;
+  font-size: 13.5px;
+  font-weight: 600;
   margin-bottom: 12px;
 }
 
-.card label {
-  display: block;
+/* 表单栅格：140px 标签列全局对齐，滑杆占弹性中列、数值靠右收口。
+   SliderField / NumField 共用此结构（v2.6 取代预设按钮阵列） */
+.field {
+  display: grid;
+  grid-template-columns: 140px 1fr auto;
+  gap: 12px;
+  align-items: center;
   margin-bottom: 10px;
 }
 
-.card input[type="number"] {
-  width: 100px;
-  margin-left: 8px;
-  padding: 4px 6px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
+/* 纯数值行（无滑杆）：标签列 + 控件两列即可 */
+.field.two {
+  grid-template-columns: 140px auto;
 }
 
-.card input[type="range"] {
-  width: 200px;
-  margin-left: 8px;
-  vertical-align: middle;
+.field-label {
+  color: var(--text-2);
+  font-size: 13px;
 }
 
-/* 表单控件统一品牌色 */
-.card input[type="range"],
-.card input[type="checkbox"] {
-  accent-color: #3b82f6;
+.ctl-range {
+  width: 100%;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.ctl-num-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ctl-num {
+  width: 64px;
+  text-align: right;
+  padding: 4px 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  font: inherit;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.ctl-num:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-weak);
+}
+
+/* 隐藏原生 spinner：步进由滑杆/键盘上下键承担，视觉更干净 */
+.ctl-num::-webkit-outer-spin-button,
+.ctl-num::-webkit-inner-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.ctl-unit {
+  color: var(--text-3);
+  font-size: 12.5px;
 }
 
 .card .check {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin-bottom: 10px;
+}
+
+.card input[type="checkbox"] {
+  accent-color: var(--accent);
 }
 
 .settings textarea {
   width: 100%;
-  border: 1px solid #ccc;
-  border-radius: 6px;
-  padding: 8px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 8px 10px;
   font: inherit;
   resize: vertical;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.settings textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-weak);
 }
 
 .row {
@@ -154,38 +259,57 @@ body {
   align-items: center;
 }
 
-.row.presets {
-  margin-top: -2px;
-  margin-bottom: 8px;
-}
-
 button {
-  border: 1px solid #c9cdd4;
-  background: #fff;
-  border-radius: 6px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  border-radius: var(--radius-sm);
   padding: 6px 14px;
   cursor: pointer;
   font: inherit;
+  color: var(--text-1);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease, transform 0.08s ease;
 }
 
 button:hover {
-  background: #f0f2f5;
+  background: var(--surface-2);
+}
+
+/* 物理按压感（taste-skill 微交互） */
+button:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+button:disabled {
+  opacity: 0.55;
+  cursor: default;
 }
 
 button.primary {
-  background: #3b82f6;
-  border-color: #3b82f6;
+  background: var(--accent);
+  border-color: var(--accent);
   color: #fff;
 }
 
 button.primary:hover {
-  background: #2f6fe0;
+  background: var(--accent-hover);
+}
+
+/* ghost 文字按钮：低频操作（停用/恢复默认键）降噪，hover 才显形 */
+button.ghost {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-2);
+}
+
+button.ghost:hover {
+  background: rgba(23, 26, 33, 0.06);
+  color: var(--text-1);
 }
 
 /* 键盘可达性：仅键盘聚焦时显示描边（鼠标点击不出现） */
 button:focus-visible,
 .sc-combo:focus-visible {
-  outline: 2px solid #3b82f6;
+  outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
@@ -194,47 +318,75 @@ button:focus-visible,
   font-size: 12px;
 }
 
-.mini-btn.active {
-  background: #3b82f6;
-  border-color: #3b82f6;
-  color: #fff;
-}
-
 /* P2-7：关注词 24h 命中计数标签 */
 .hit-chip {
   padding: 2px 10px;
-  border-radius: 10px;
-  background: #eef4ff;
-  border: 1px solid #c7dbff;
+  border-radius: 999px;
+  background: var(--accent-weak);
+  border: 1px solid var(--accent-border, #c9d8f7);
   font-size: 12px;
-  color: #2c5cc5;
+  color: var(--accent-hover);
 }
 
-.status {
-  padding: 8px 12px;
-  border-radius: 6px;
-  margin-bottom: 8px;
+/* 通道健康状态行：● 圆点三态（正常/故障/停用或暂停），详情右对齐。
+   v2.6 取代原整块铺色的 .status ok/bad 大绿块——降噪且可扫读 */
+.status-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 0;
 }
 
-.status.ok {
-  background: #e8f7ee;
-  color: #177245;
+.status-line + .status-line {
+  border-top: 1px solid var(--border);
 }
 
-.status.bad {
-  background: #fdecea;
-  color: #b3261e;
+.status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-3);
+  flex-shrink: 0;
+  transition: background 0.15s ease;
+}
+
+.status-name {
+  width: 128px;
+  flex-shrink: 0;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.status-detail {
+  margin-left: auto;
+  color: var(--text-3);
+  font-size: 12.5px;
+  text-align: right;
+}
+
+.status-line.ok .status-dot {
+  background: var(--ok-dot);
+  box-shadow: 0 0 0 3px var(--ok-weak);
+}
+
+.status-line.bad .status-dot {
+  background: var(--bad);
+  box-shadow: 0 0 0 3px var(--bad-weak);
+}
+
+.status-line.bad .status-detail {
+  color: var(--bad);
 }
 
 .hint {
-  color: #888;
-  font-size: 12px;
+  color: var(--text-3);
+  font-size: 12.5px;
   margin-top: 8px;
   line-height: 1.6;
 }
 
 .error {
-  color: #b3261e;
+  color: var(--bad);
   font-size: 13px;
   margin-top: 8px;
 }
@@ -243,8 +395,8 @@ button:focus-visible,
   margin-top: 10px;
   max-height: 220px;
   overflow-y: auto;
-  border: 1px solid #e5e7eb;
-  border-radius: 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
 }
 
 .conv-item {
@@ -252,12 +404,17 @@ button:focus-visible,
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-bottom: 1px solid #f0f1f3;
+  border-bottom: 1px solid var(--border);
   cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.conv-item:last-child {
+  border-bottom: none;
 }
 
 .conv-item:hover {
-  background: #f7f8fa;
+  background: var(--surface-2);
 }
 
 .conv-name {
@@ -266,12 +423,23 @@ button:focus-visible,
 }
 
 .conv-raw {
-  color: #999;
+  color: var(--text-3);
   font-size: 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   flex: 1;
+}
+
+/* 「+ 关注」是重复元素，hover/键盘聚焦时才显现，降低列表噪音（保留占位不跳动） */
+.conv-item .mini-btn {
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+
+.conv-item:hover .mini-btn,
+.conv-item:focus-within .mini-btn {
+  opacity: 1;
 }
 
 .dump {
@@ -280,7 +448,8 @@ button:focus-visible,
   font-size: 11px;
 }
 
-/* M2/P2-1 快捷键录制 UI */
+/* M2/P2-1 快捷键录制 UI。v2.6：键位框改 kbd 实底样式（去虚线框），
+   「停用/恢复默认键」降为 ghost 文字按钮 */
 .shortcut-row {
   gap: 10px;
 }
@@ -288,30 +457,34 @@ button:focus-visible,
 .sc-label {
   width: 132px;
   flex-shrink: 0;
+  font-size: 13px;
+  color: var(--text-2);
 }
 
 .sc-combo {
   min-width: 150px;
   text-align: center;
-  padding: 5px 12px;
-  border: 1px dashed #c9cdd4;
-  border-radius: 6px;
-  background: #fafbfc;
+  padding: 5px 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
   font-family: Consolas, monospace;
+  font-variant-numeric: tabular-nums;
   font-size: 13px;
   cursor: pointer;
   user-select: none;
+  transition: border-color 0.15s ease, background 0.15s ease, color 0.15s ease;
 }
 
 .sc-combo:hover {
-  border-color: #3b82f6;
+  border-color: var(--accent);
 }
 
 .sc-combo.recording {
   border-style: solid;
-  border-color: #3b82f6;
-  background: #eff6ff;
-  color: #3b82f6;
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--accent-hover);
 }
 
 /* ---------------- Overlay 悬浮窗（WinKit 风格毛玻璃） ---------------- */
@@ -334,14 +507,16 @@ button:focus-visible,
   justify-content: space-between;
   gap: 8px;
   background: rgba(30, 32, 40, 0.92);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: var(--radius-md);
   padding: 6px 10px;
   font-size: 12px;
   color: rgba(255, 255, 255, 0.85);
   cursor: move;
   backdrop-filter: blur(16px) saturate(1.4);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.25);
+  /* 真玻璃拟态：内侧高光模拟边缘折射 + 加深的 tinted 投影，
+     否则暗壁纸上卡片边缘与背景融合（截图诊断结论） */
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .bar-title {
@@ -356,23 +531,28 @@ button:focus-visible,
 .bar-btn {
   background: rgba(255, 255, 255, 0.12);
   border: none;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: #fff;
   padding: 3px 10px;
   font-size: 12px;
   cursor: pointer;
+  transition: background 0.15s ease, transform 0.08s ease;
 }
 
 .bar-btn:hover {
   background: rgba(255, 255, 255, 0.22);
 }
 
+.bar-btn:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
 .bar-btn.primary {
-  background: #3b82f6;
+  background: var(--accent);
 }
 
 .bar-btn.primary:hover {
-  background: #2f6fe0;
+  background: var(--accent-hover);
 }
 
 .overlay-list {
@@ -387,13 +567,13 @@ button:focus-visible,
    FR-2（v2.3）逐条过期渐隐：剩余寿命 <450ms 时前端加 .expiring，
    过渡完成后由 tick 从 state 移除（移除即可被 GC，无累积占用） */
 .msg-card {
-  background: rgba(24, 26, 34, var(--opacity, 0.85));
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(22, 24, 31, var(--opacity, 0.85));
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 12px;
   padding: 9px 12px;
   color: #e8eaed;
   backdrop-filter: blur(16px) saturate(1.4);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.35);
   animation: slide-in 0.18s ease-out;
   transition: opacity 0.45s ease-out;
 }
@@ -408,7 +588,7 @@ button:focus-visible,
 }
 
 .msg-card.clickable:hover {
-  border-color: rgba(255, 255, 255, 0.25);
+  border-color: rgba(255, 255, 255, 0.28);
 }
 
 /* 复制成功反馈（P2-8） */
@@ -473,11 +653,12 @@ button:focus-visible,
 
 .overlay-count {
   align-self: center;
-  background: rgba(24, 26, 34, var(--opacity, 0.85));
+  background: rgba(22, 24, 31, var(--opacity, 0.85));
   color: rgba(255, 255, 255, 0.35);
-  border-radius: 10px;
+  border-radius: 999px;
   padding: 1px 8px;
   font-size: 0.72em;
+  font-variant-numeric: tabular-nums;
   backdrop-filter: blur(16px);
 }
 
@@ -493,7 +674,7 @@ button:focus-visible,
 .overlay.perf .msg-card,
 .overlay.perf .overlay-guide,
 .overlay.perf .overlay-count {
-  background: rgba(24, 26, 34, min(1, var(--opacity, 0.85) + 0.1));
+  background: rgba(22, 24, 31, min(1, var(--opacity, 0.85) + 0.1));
 }
 
 /* P2-9 首次引导卡：watchlist 为空时替代「等待新消息…」空态 */
@@ -506,11 +687,11 @@ button:focus-visible,
   gap: 5px;
   font-size: 0.9em;
   color: rgba(255, 255, 255, 0.85);
-  background: rgba(24, 26, 34, var(--opacity, 0.85));
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(22, 24, 31, var(--opacity, 0.85));
+  border: 1px solid rgba(255, 255, 255, 0.14);
   border-radius: 12px;
   backdrop-filter: blur(16px) saturate(1.4);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
 .guide-title {

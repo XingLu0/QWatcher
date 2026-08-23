@@ -3,7 +3,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AppConfig, Msg } from "./types";
 
-const CHAT_COLORS = ["#8ab4f8", "#f28b82", "#fdd663", "#81c995", "#c58af9", "#78d9ec", "#fcad70", "#f5a3c7"];
+// v2.6 降饱和色板（taste-skill 审计：过饱和群名色在暗壁纸上喧宾夺主），
+// 同一冷灰基调下的低饱和 8 色，同一会话始终同色
+const CHAT_COLORS = ["#9db8f0", "#e0968c", "#d4bc78", "#8fc0a4", "#bdaae0", "#82c2cf", "#d4a97f", "#cf9db6"];
 
 /// 群名 -> 稳定彩色（同一群始终同色）
 function chatColor(name: string): string {

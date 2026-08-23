@@ -1,0 +1,19 @@
+<!-- QWatcher 备选图标 · 概念 A「守望之眼」（v2.6 P3-7）
+     意象：气泡内置一枚蓝点 = 守望消息（呼应产品名 Watcher）。
+     16px 下轮廓比概念 B 更整；提醒感略弱。若选用：覆盖 app-icon.svg 后重跑 tauri icon -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#3d6ee8"/>
+      <stop offset="1" stop-color="#2b52c8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
+
+  <!-- 主气泡 -->
+  <rect x="272" y="352" width="480" height="360" rx="104" fill="#ffffff"/>
+  <!-- 圆角尾巴 -->
+  <path d="M400 672 V752 L476 700 Z" fill="#ffffff" stroke="#ffffff" stroke-width="64" stroke-linejoin="round"/>
+  <!-- 气泡内的守望点：底色蓝圆，形成"眼睛/监视"意象 -->
+  <circle cx="512" cy="532" r="68" fill="#2b52c8"/>
+</svg>

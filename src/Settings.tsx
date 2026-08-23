@@ -4,9 +4,6 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AppConfig, Conv, StatusEvt, StatusSnapshot } from "./types";
 
-const OPACITY_PRESETS = [0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1];
-const FONT_PRESETS = [12, 14, 16, 18, 24];
-
 // ---- M2/P2-1 全局快捷键 ----
 
 type ShortcutKey = "shortcut_toggle_overlay" | "shortcut_toggle_lock" | "shortcut_toggle_pause";
@@ -80,6 +77,92 @@ function comboFromEvent(e: React.KeyboardEvent): string | null {
   if (/^(Control|Shift|Alt|Meta)(Left|Right)$/.test(main)) return null;
   if (!main) return null;
   return `${mods.join("+")}+${main}`;
+}
+
+/// 状态行三态：正常绿点 / 故障红点 / 停用或暂停灰点（v2.6 降噪：不再整块铺底色）。
+/// paused 用 StatusEvt.paused 字段判断；停用走 detail 文案匹配（后端文案「…已在设置中停用」）
+function lineVariant(s: StatusEvt | null): "ok" | "bad" | "off" {
+  if (!s) return "off";
+  if (s.paused || s.detail.includes("停用")) return "off";
+  return s.ok ? "ok" : "bad";
+}
+
+/// v2.6 外观区控件：滑杆 + 可点击编辑的数值输入（取代原预设按钮阵列，用户决策「滑杆+数值」）。
+/// 滑杆与数值框同单位同范围，任一侧改动走同一 onChange；实时生效依赖 commit 的 600ms 防抖。
+function SliderField(props: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+  suffix?: string;
+  onChange: (v: number) => void;
+}) {
+  const { label, value, min, max, step, suffix, onChange } = props;
+  return (
+    <div className="field">
+      <span className="field-label">{label}</span>
+      <input
+        type="range"
+        min={min}
+        max={max}
+        step={step}
+        value={value}
+        aria-label={label}
+        onChange={(e) => onChange(Number(e.target.value))}
+      />
+      <span className="ctl-num-wrap">
+        <input
+          className="ctl-num"
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          aria-label={`${label}（数值输入）`}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (!Number.isNaN(n)) onChange(n);
+          }}
+        />
+        {suffix && <span className="ctl-unit">{suffix}</span>}
+      </span>
+    </div>
+  );
+}
+
+/// 纯数值行（无滑杆）：与 SliderField 共用 .field 栅格的标签列对齐
+function NumField(props: {
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step?: number;
+  suffix?: string;
+  onChange: (v: number) => void;
+}) {
+  const { label, value, min, max, step, suffix, onChange } = props;
+  return (
+    <div className="field two">
+      <span className="field-label">{label}</span>
+      <span className="ctl-num-wrap">
+        <input
+          className="ctl-num"
+          type="number"
+          min={min}
+          max={max}
+          step={step}
+          value={value}
+          aria-label={label}
+          onChange={(e) => {
+            const n = Number(e.target.value);
+            if (!Number.isNaN(n)) onChange(n);
+          }}
+        />
+        {suffix && <span className="ctl-unit">{suffix}</span>}
+      </span>
+    </div>
+  );
 }
 
 export default function Settings() {
@@ -252,21 +335,22 @@ export default function Settings() {
 
       <section className="card">
         <h2>状态</h2>
-        <div className={status.notify ? (status.notify.ok ? "status ok" : "status bad") : "status"}>
-          通知通道：{status.notify ? status.notify.detail : "初始化…"}
+        <div className={"status-line " + lineVariant(status.notify)}>
+          <span className="status-dot" />
+          <span className="status-name">通知通道</span>
+          <span className="status-detail">{status.notify ? status.notify.detail : "初始化…"}</span>
         </div>
-        <div className={status.uia ? (status.uia.ok ? "status ok" : "status bad") : "status"}>
-          会话列表通道（UIA）：{status.uia ? status.uia.detail : "初始化…"}
+        <div className={"status-line " + lineVariant(status.uia)}>
+          <span className="status-dot" />
+          <span className="status-name">会话列表通道</span>
+          <span className="status-detail">{status.uia ? status.uia.detail : "初始化…"}</span>
         </div>
         <div className="row">
           <button className={cfg.paused ? "primary" : ""} onClick={() => invoke("set_paused", { paused: !cfg.paused })}>
             {cfg.paused ? "恢复监听" : "暂停监听"}
           </button>
         </div>
-        <p className="hint">
-          原理：通过系统通知中心与无障碍接口(UIA)双通道只读获取 QQ 消息，数据仅在本地内存中流转，不保存不上传。
-          关闭本窗口将最小化到托盘，右键托盘图标可退出。
-        </p>
+        <p className="hint">双通道只读获取 QQ 消息，数据仅在本地内存流转，不上传不落盘。关闭本窗口会最小化到托盘。</p>
       </section>
 
       <section className="card">
@@ -281,7 +365,7 @@ export default function Settings() {
           <div className="error">存在仅 1 个字符的关注词，几乎必然误报其他会话，建议使用更长的关键词。</div>
         )}
         {Object.keys(hits).length > 0 && (
-          <div className="row presets">
+          <div className="row">
             {Object.entries(hits).map(([k, v]) => (
               <span className="hit-chip" key={k} title="近 24 小时命中次数">
                 {k} · {v}
@@ -289,10 +373,7 @@ export default function Settings() {
             ))}
           </div>
         )}
-        <p className="hint">
-          匹配只针对会话名称（不含消息内容、英文不区分大小写），建议关键词不少于 2 个字符。
-          上方标签为近 24 小时各关注词的命中次数，用于判断关注词是否过宽或从未命中。
-        </p>
+        <p className="hint">匹配只针对会话名称（英文不区分大小写），建议关键词不少于 2 个字符；标签为近 24h 命中次数，用于判断关注词过宽或从未命中。</p>
         <div className="row">
           <button onClick={scan} disabled={scanning}>
             {scanning ? "扫描中…" : "扫描当前会话列表"}
@@ -318,106 +399,59 @@ export default function Settings() {
 
       <section className="card">
         <h2>外观与行为</h2>
-        <label>
-          背景不透明度：{Math.round(cfg.opacity * 100)}%
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={cfg.opacity}
-            onChange={(e) => patch({ opacity: Number(e.target.value) })}
-          />
-        </label>
-        <div className="row presets">
-          {OPACITY_PRESETS.map((p) => (
-            <button
-              key={`win-${p}`}
-              className={Math.abs(cfg.opacity - p) < 0.001 ? "mini-btn active" : "mini-btn"}
-              onClick={() => patch({ opacity: p })}
-            >
-              {p * 100}%
-            </button>
-          ))}
-        </div>
-        <label>
-          文字不透明度：{Math.round(cfg.text_opacity * 100)}%
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={cfg.text_opacity}
-            onChange={(e) => patch({ text_opacity: Number(e.target.value) })}
-          />
-        </label>
-        <div className="row presets">
-          {OPACITY_PRESETS.map((p) => (
-            <button
-              key={`txt-${p}`}
-              className={Math.abs(cfg.text_opacity - p) < 0.001 ? "mini-btn active" : "mini-btn"}
-              onClick={() => patch({ text_opacity: p })}
-            >
-              {p * 100}%
-            </button>
-          ))}
-        </div>
-        <label>
-          字号：{cfg.font_size}px
-          <input
-            type="range"
-            min={10}
-            max={32}
-            step={1}
-            value={cfg.font_size}
-            onChange={(e) => patch({ font_size: Math.min(32, Math.max(10, Number(e.target.value) || 14)) })}
-          />
-        </label>
-        <div className="row presets">
-          {FONT_PRESETS.map((f) => (
-            <button
-              key={`font-${f}`}
-              className={cfg.font_size === f ? "mini-btn active" : "mini-btn"}
-              onClick={() => patch({ font_size: f })}
-            >
-              {f}
-            </button>
-          ))}
-        </div>
-        <label>
-          最多显示条数：
-          <input
-            type="number"
-            min={1}
-            max={50}
-            value={cfg.max_messages}
-            onChange={(e) => patch({ max_messages: Math.min(50, Math.max(1, Number(e.target.value) || 1)) })}
-          />
-        </label>
-        <label>
-          轮询间隔(毫秒)：
-          <input
-            type="number"
-            min={500}
-            max={10000}
-            step={500}
-            value={cfg.poll_interval_ms}
-            onChange={(e) => patch({ poll_interval_ms: Math.min(10000, Math.max(500, Number(e.target.value) || 1000)) })}
-          />
-        </label>
-        <label>
-          消息过期（秒，0 = 永不）：
-          <input
-            type="number"
-            min={0}
-            max={300}
-            value={cfg.auto_hide_seconds}
-            onChange={(e) =>
-              patch({ auto_hide_seconds: Math.min(300, Math.max(0, Number(e.target.value) || 0)) })
-            }
-          />
-        </label>
-        <p className="hint">锁定状态下每条消息显示超过该秒数后渐隐并移除（各条独立计时）；解锁状态永不移除。</p>
+        <SliderField
+          label="背景不透明度"
+          value={Math.round(cfg.opacity * 100)}
+          min={0}
+          max={100}
+          step={5}
+          suffix="%"
+          onChange={(v) => patch({ opacity: Math.min(100, Math.max(0, v)) / 100 })}
+        />
+        <SliderField
+          label="文字不透明度"
+          value={Math.round(cfg.text_opacity * 100)}
+          min={0}
+          max={100}
+          step={5}
+          suffix="%"
+          onChange={(v) => patch({ text_opacity: Math.min(100, Math.max(0, v)) / 100 })}
+        />
+        <SliderField
+          label="字号"
+          value={cfg.font_size}
+          min={10}
+          max={32}
+          step={1}
+          suffix="px"
+          onChange={(v) => patch({ font_size: Math.min(32, Math.max(10, v)) })}
+        />
+        <NumField
+          label="最多显示条数"
+          value={cfg.max_messages}
+          min={1}
+          max={50}
+          suffix="条"
+          onChange={(v) => patch({ max_messages: Math.min(50, Math.max(1, Math.round(v))) })}
+        />
+        <NumField
+          label="轮询间隔"
+          value={cfg.poll_interval_ms}
+          min={500}
+          max={10000}
+          step={500}
+          suffix="毫秒"
+          onChange={(v) => patch({ poll_interval_ms: Math.min(10000, Math.max(500, Math.round(v))) })}
+        />
+        <NumField
+          label="消息过期"
+          value={cfg.auto_hide_seconds}
+          min={0}
+          max={300}
+          suffix="秒"
+          onChange={(v) => patch({ auto_hide_seconds: Math.min(300, Math.max(0, Math.round(v))) })}
+        />
+        <p className="hint">锁定状态下每条消息超过设定秒数后渐隐移除（各条独立计时）；0 = 永不过期；解锁状态永不移除。</p>
         <label className="check">
           <input
             type="checkbox"
@@ -436,7 +470,7 @@ export default function Settings() {
         </label>
       </section>
 
-      <section className="card">
+      <section className="card subtle">
         <h2>悬浮窗控制</h2>
         <div className="row">
           <button
@@ -448,12 +482,11 @@ export default function Settings() {
           <button onClick={() => invoke("reset_overlay_geometry")}>重置悬浮窗位置</button>
         </div>
         <p className="hint">
-          当前状态：{cfg.overlay_locked ? "已锁定，鼠标完全穿透，不影响游戏" : "已解锁，可拖动顶栏移动、拖边缘调整大小"}
-          。位置与大小在拖动后自动记忆；若窗口跑到屏幕外，点「重置悬浮窗位置」找回。
+          当前{cfg.overlay_locked ? "已锁定，鼠标完全穿透" : "已解锁，可拖动顶栏移动、拖边缘调整大小"}；位置大小自动记忆，跑出屏幕点「重置」找回。
         </p>
       </section>
 
-      <section className="card">
+      <section className="card subtle">
         <h2>全局快捷键</h2>
         {SHORTCUT_ACTIONS.map(({ key, label }) => (
           <div className="row shortcut-row" key={key}>
@@ -469,7 +502,7 @@ export default function Settings() {
               {recording === key ? "请按下新组合键…" : prettyCombo(cfg[key])}
             </code>
             <button
-              className="mini-btn"
+              className="mini-btn ghost"
               onClick={() => patch({ [key]: cfg[key] ? "" : DEFAULT_SHORTCUTS[key] } as unknown as Partial<AppConfig>)}
             >
               {cfg[key] ? "停用" : "恢复默认键"}
@@ -478,13 +511,10 @@ export default function Settings() {
         ))}
         {scHint && <div className="error">{scHint}</div>}
         {shortcutErr && <div className="error">{shortcutErr}</div>}
-        <p className="hint">
-          点击键位框后直接按下新组合键完成录制；需包含 Ctrl/Shift/Alt/Super 至少一个修饰键。
-          游戏内触发不抢占焦点。注册失败通常是被其他程序占用了相同组合。
-        </p>
+        <p className="hint">点击键位框后按新组合键完成录制（需含 Ctrl/Shift/Alt/Super 至少一个修饰键），游戏内触发不抢焦点；注册失败多为组合被占用。</p>
       </section>
 
-      <section className="card">
+      <section className="card subtle">
         <h2>启动</h2>
         <label className="check">
           <input
@@ -500,12 +530,10 @@ export default function Settings() {
           />
           开机自动启动（静默进入托盘，不弹窗口）
         </label>
-        <p className="hint">
-          以当前程序路径写入注册表 Run 项并附带 --silent 参数。若安装路径含空格导致自启异常，请在系统「任务管理器 → 启动应用」中检查对应条目。
-        </p>
+        <p className="hint">以当前程序路径写入注册表 Run 项；若安装路径含空格导致自启异常，请在「任务管理器 → 启动应用」检查对应条目。</p>
       </section>
 
-      <section className="card">
+      <section className="card subtle">
         <h2>消息通道</h2>
         <label className="check">
           <input
@@ -523,13 +551,10 @@ export default function Settings() {
           />
           会话列表通道 UIA（覆盖"当前打开的会话"——它们不产生系统通知）
         </label>
-        <p className="hint">
-          建议两个通道都开启。UIA 依赖 QQ 的无障碍接口，QQ 版本更新后可能暂时失效；
-          关闭某通道后状态栏会显示"已停用"，重新勾选即恢复。
-        </p>
+        <p className="hint">建议两个通道都开启。UIA 依赖 QQ 无障碍接口，QQ 版本更新后可能暂时失效；关闭某通道后状态卡圆点变灰，重新勾选即恢复。</p>
       </section>
 
-      <section className="card">
+      <section className="card subtle">
         <h2>诊断与调试</h2>
         <div className="row">
           <button
@@ -559,9 +584,7 @@ export default function Settings() {
           <p className="hint">已生成并打开所在文件夹：{exportPath}（发给开发者前可自行查看内容）</p>
         )}
         {dump && <textarea className="dump" value={dump} readOnly rows={12} />}
-        <p className="hint">
-          诊断文件含版本、配置摘要、通道状态、QQ 树摘要与日志尾部，不含消息正文；用于排查 QQ 版本更新导致的问题。
-        </p>
+        <p className="hint">诊断文件含版本、配置摘要、通道状态、QQ 树摘要与日志尾部，不含消息正文。</p>
       </section>
     </div>
   );
