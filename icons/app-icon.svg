@@ -1,22 +1,13 @@
-<!-- QWatcher 应用图标 · 概念 B「气泡信号」（v2.6 P3-7 主推稿）
-     意象：白色对话气泡 + 右上分离小气泡 = 消息到来；单一蓝色系，极简几何。
-     16px 托盘小尺寸下主气泡大面积极简轮廓仍可辨识。
-     生成全套：npm run tauri icon icons/app-icon.svg -->
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- 底板：品牌蓝纵向微渐变圆角方（Windows 11 风格） -->
+<svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
+  <!-- QWatcher v2.7 应用图标「紫罗兰 Q」：紫渐变圆角方 + 白 Q（圆环气泡意象）+ 右上通知点 -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#3d6ee8"/>
-      <stop offset="1" stop-color="#2b52c8"/>
+    <linearGradient id="bg" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#6d5bf1"/>
+      <stop offset="1" stop-color="#a78bfa"/>
     </linearGradient>
   </defs>
   <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
-
-  <!-- 主气泡：白色圆角矩形对话气泡 -->
-  <rect x="190" y="340" width="544" height="392" rx="112" fill="#ffffff"/>
-  <!-- 气泡尾巴：小三角形 + 粗描边 linejoin=round 得到圆角尾，与气泡底部融合 -->
-  <path d="M370 672 V756 L458 696 Z" fill="#ffffff" stroke="#ffffff" stroke-width="72" stroke-linejoin="round"/>
-
-  <!-- 右上分离小气泡：消息/未读意象，与主气泡留出呼吸空隙 -->
-  <circle cx="762" cy="280" r="74" fill="#ffffff"/>
+  <circle cx="500" cy="512" r="240" fill="none" stroke="#ffffff" stroke-width="104"/>
+  <line x1="640" y1="652" x2="762" y2="774" stroke="#ffffff" stroke-width="104" stroke-linecap="round"/>
+  <circle cx="768" cy="256" r="64" fill="#ffffff"/>
 </svg>

@@ -123,13 +123,13 @@ CI（`.github/workflows/ci.yml`）：windows-latest 上跑 fmt --check + clippy 
 QWatcher/
 ├── src/                      # React 前端
 │   ├── main.tsx              # 按 Tauri 窗口 label 路由（main=设置页 / overlay=悬浮窗）
-│   ├── Settings.tsx          # 设置页（状态/暂停、关注列表+命中计数、外观、快捷键录制、自启、通道开关、诊断导出；自动保存）
-│   ├── Overlay.tsx           # 悬浮窗（逐条过期渐隐、点击复制、空态零渲染、首次引导卡）
+│   ├── Settings.tsx          # 设置页（侧栏 9 页：概览/消息/外观/悬浮窗/快捷键/启动/高级/诊断/关于；自动保存）
+│   ├── Overlay.tsx           # 悬浮窗（逐条过期渐隐、点击复制、左色条会话色、空态零渲染、首次引导卡）
 │   ├── types.ts              # 前端共享类型（AppConfig/Msg 等）
-│   └── styles.css            # 设计令牌（:root 变量）+ 全组件样式
+│   └── styles.css            # 深色紫罗兰设计令牌（:root 变量）+ 全组件样式
 ├── icons/
-│   ├── app-icon.svg          # 应用图标源稿「气泡信号」（改后重跑 npm run tauri icon icons/app-icon.svg）
-│   └── app-icon-alt.svg      # 备选概念稿「守望之眼」
+│   ├── app-icon.svg          # 应用图标源稿「紫罗兰 Q」（改后重跑 npm run tauri icon icons/app-icon.svg）
+│   └── app-icon-alt.svg      # 备选概念稿「白气泡紫点」
 └── src-tauri/
     ├── src/
     │   ├── lib.rs            # Tauri 入口：命令、轮询线程、去重、关注匹配、托盘、诊断导出

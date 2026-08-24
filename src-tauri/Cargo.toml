@@ -1,6 +1,6 @@
 [package]
 name = "qwatcher"
-version = "0.3.1"
+version = "0.4.0"
 description = "QWatcher — QQ 消息游戏悬浮窗"
 authors = ["QWatcher contributors"]
 edition = "2021"

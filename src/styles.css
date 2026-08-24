@@ -1,38 +1,42 @@
 /* ============================================================
-   QWatcher 设计令牌（v2.6 UI 精修，taste-skill 审计 × impeccable Operate 模式）
-   浅色精修方向：全部硬编码色收敛于此，未来做暗色主题只需替换本组变量。
-   原则：灰阶统一冷灰系；品牌蓝降饱和（<80%）单一强调色；阴影用暖灰
-   tinted 替代纯黑；圆角分级（容器大、控件小）；语义色只做弱底深字。
+   QWatcher 设计令牌（v2.7 深色紫罗兰主题，按用户参考概念稿落地）
+   概念稿设计系统：紫罗兰渐变主色 #6D5BF1→#8B5CF6→#A78BFA、近黑微紫底、
+   语义色 绿#22C55E/橙#F59E0B/红#EF4444/蓝、圆角 8/12/16/20 分级。
+   全部硬编码色收敛于此；深色主题靠表面色阶分层，阴影只做轻补充。
    ============================================================ */
 :root {
-  /* 表面 */
-  --bg: #f6f7f9;
-  --surface: #ffffff;
-  --surface-2: #f1f3f6;
-  --border: #e4e7ec;
-  --border-strong: #d3d8e0;
+  /* 表面（近黑微紫三级） */
+  --bg: #141419;
+  --surface: #1d1d24;
+  --surface-2: #26262e;
+  --border: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.15);
   /* 文字三级 */
-  --text-1: #1a1d24;
-  --text-2: #5c6470;
-  --text-3: #8b93a1;
-  /* 品牌蓝（降饱和） */
-  --accent: #3565e0;
-  --accent-hover: #2c55c4;
-  --accent-weak: #eaf0ff;
-  --accent-border: #c9d8f7;
-  /* 语义色：圆点/文字用深色、光圈用弱底，不再整块铺亮色 */
-  --ok: #1d7a4f;
-  --ok-dot: #2e9e63;
-  --ok-weak: #ecf5f0;
-  --bad: #b3261e;
-  --bad-weak: #fdeeec;
+  --text-1: #f3f4f6;
+  --text-2: #a9abb8;
+  --text-3: #71737f;
+  /* 品牌紫（概念稿紫罗兰渐变） */
+  --accent: #8b5cf6;
+  --accent-hover: #7c3aed;
+  --accent-grad: linear-gradient(135deg, #6d5bf1, #a78bfa);
+  --accent-weak: rgba(139, 92, 246, 0.16);
+  --accent-border: rgba(139, 92, 246, 0.45);
+  /* 语义色：圆点/文字用亮色、光圈用弱底；暂停独立为橙色警示态 */
+  --ok: #22c55e;
+  --ok-dot: #22c55e;
+  --ok-weak: rgba(34, 197, 94, 0.14);
+  --warn: #f59e0b;
+  --warn-weak: rgba(245, 158, 11, 0.14);
+  --bad: #ef4444;
+  --bad-weak: rgba(239, 68, 68, 0.14);
   /* 圆角分级：容器大、控件小 */
-  --radius-lg: 14px;
-  --radius-md: 10px;
   --radius-sm: 8px;
-  /* 暖灰 tinted shadow（与背景同色相，替代纯黑） */
-  --shadow-card: 0 1px 2px rgba(23, 26, 33, 0.04), 0 4px 12px rgba(23, 26, 33, 0.05);
-  --shadow-subtle: 0 1px 2px rgba(23, 26, 33, 0.03);
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+  /* 暗底阴影（深色主题阴影要轻，分层靠表面色阶） */
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.28);
+  --shadow-subtle: none;
 }
 
 * {
@@ -49,7 +53,8 @@ body,
 }
 
 body {
-  font-family: "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-family:
+    Inter, "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", sans-serif;
   font-size: 14px;
   line-height: 1.6;
   color: var(--text-1);
@@ -66,49 +71,150 @@ body {
 /* ---------------- 设置窗口 ---------------- */
 
 .settings {
-  min-height: 100%;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+  /* 页底色必须写在根容器上：body 对两个窗口共用且必须透明（悬浮窗靠它穿透），
+     漏掉这行设置窗会透出 WebView2 默认白底、浅色文字不可读（v2.7 回归修复） */
   background: var(--bg);
-  color: var(--text-1);
-  /* 光学留白：底部略大于顶部（taste-skill 对称内边距修正） */
-  padding: 22px 24px 48px;
+}
+
+/* 左侧导航栏：logo + 页面列表 + 底部运行状态/暂停（v2.7 按概念稿多页结构） */
+.side-nav {
+  width: 208px;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 12px 14px;
+  border-right: 1px solid var(--border);
+}
+
+.nav-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 6px;
   overflow-y: auto;
 }
 
-/* 宽窗口下内容限宽居中，避免卡片横向拉伸（背景色仍铺满全窗） */
-.settings > * {
-  max-width: 780px;
-  margin-left: auto;
-  margin-right: auto;
+.side-logo {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 0 10px;
+}
+
+/* 纯 CSS logo 方标（与 app-icon 同构：紫渐变圆角方 + 白 Q） */
+.logo-mark {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--accent-grad);
+  color: #fff;
+  font-weight: 700;
+  font-size: 17px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.side-name {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.nav-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-sm);
+  color: var(--text-2);
+  font-size: 13.5px;
+  text-align: left;
+}
+
+.nav-item:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: var(--text-1);
+}
+
+/* 当前页：紫弱底 + 提亮文字（概念稿导航高亮样式） */
+.nav-item.active {
+  background: var(--accent-weak);
+  color: #c4b5fd;
+}
+
+.nav-item svg {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.side-foot {
+  margin-top: auto;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* 侧栏底部运行状态行（原状态卡内容上收至此） */
+.side-run {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+
+/* 内容区：独立滚动 + 光学留白（底部略大） */
+.content {
+  flex: 1;
+  overflow-y: auto;
+  padding: 22px 26px 48px;
+  min-width: 0;
+}
+
+.content-inner {
+  max-width: 720px;
 }
 
 /* 细滚动条：设置页滚动区、内部文本域与会话列表 */
-.settings::-webkit-scrollbar,
-.settings textarea::-webkit-scrollbar,
+.content::-webkit-scrollbar,
+.content textarea::-webkit-scrollbar,
 .conv-list::-webkit-scrollbar {
   width: 8px;
   height: 8px;
 }
 
-.settings::-webkit-scrollbar-thumb,
-.settings textarea::-webkit-scrollbar-thumb,
+.content::-webkit-scrollbar-thumb,
+.content textarea::-webkit-scrollbar-thumb,
 .conv-list::-webkit-scrollbar-thumb {
-  background: rgba(23, 26, 33, 0.16);
+  background: rgba(255, 255, 255, 0.14);
   border-radius: 4px;
 }
 
-.settings::-webkit-scrollbar-thumb:hover,
-.settings textarea::-webkit-scrollbar-thumb:hover,
+.content::-webkit-scrollbar-thumb:hover,
+.content textarea::-webkit-scrollbar-thumb:hover,
 .conv-list::-webkit-scrollbar-thumb:hover {
-  background: rgba(23, 26, 33, 0.28);
+  background: rgba(255, 255, 255, 0.26);
 }
 
-.settings::-webkit-scrollbar-track,
-.settings textarea::-webkit-scrollbar-track,
+.content::-webkit-scrollbar-track,
+.content textarea::-webkit-scrollbar-track,
 .conv-list::-webkit-scrollbar-track {
   background: transparent;
 }
 
-.settings h1 {
+.page-title {
   font-size: 20px;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -153,6 +259,7 @@ body {
    主要卡白底 + 投影承载核心信息；次要卡沉入页面底的浅灰面，只留轮廓 */
 .card {
   background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: var(--radius-lg);
   padding: 16px 18px;
   margin-bottom: 14px;
@@ -209,6 +316,7 @@ body {
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface);
+  color: var(--text-1); /* input 不继承文字色，缺省黑字在深底上不可读 */
   font: inherit;
   transition:
     border-color 0.15s ease,
@@ -240,12 +348,44 @@ body {
   margin-bottom: 10px;
 }
 
+/* iOS 式开关（概念稿组件）：appearance 裸化重绘为 switch，保留原生 checkbox 语义 */
 .card input[type="checkbox"] {
-  accent-color: var(--accent);
+  appearance: none;
+  width: 38px;
+  height: 22px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.14);
+  position: relative;
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+
+.card input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  transition: transform 0.15s ease;
+}
+
+.card input[type="checkbox"]:checked {
+  background: var(--accent);
+}
+
+.card input[type="checkbox"]:checked::after {
+  transform: translateX(16px);
 }
 
 .settings textarea {
   width: 100%;
+  /* 表单控件不继承 body 文字色，必须显式给深底浅字，否则 UA 默认白底黑字在深色页面上极刺眼 */
+  background: var(--surface-2);
+  color: var(--text-1);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   padding: 8px 10px;
@@ -300,13 +440,13 @@ button:disabled {
 }
 
 button.primary {
-  background: var(--accent);
-  border-color: var(--accent);
+  background: var(--accent-grad);
+  border-color: transparent;
   color: #fff;
 }
 
 button.primary:hover {
-  background: var(--accent-hover);
+  filter: brightness(1.12);
 }
 
 /* ghost 文字按钮：低频操作（停用/恢复默认键）降噪，hover 才显形 */
@@ -317,7 +457,7 @@ button.ghost {
 }
 
 button.ghost:hover {
-  background: rgba(23, 26, 33, 0.06);
+  background: rgba(255, 255, 255, 0.07);
   color: var(--text-1);
 }
 
@@ -343,19 +483,7 @@ button:focus-visible,
   color: var(--accent-hover);
 }
 
-/* 通道健康状态行：● 圆点三态（正常/故障/停用或暂停），详情右对齐。
-   v2.6 取代原整块铺色的 .status ok/bad 大绿块——降噪且可扫读 */
-.status-line {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 0;
-}
-
-.status-line + .status-line {
-  border-top: 1px solid var(--border);
-}
-
+/* 状态圆点四态（v2.7）：正常绿 / 暂停橙 / 停用灰 / 故障红，变体类直接挂在点上 */
 .status-dot {
   width: 8px;
   height: 8px;
@@ -365,32 +493,130 @@ button:focus-visible,
   transition: background 0.15s ease;
 }
 
-.status-name {
-  width: 128px;
-  flex-shrink: 0;
-  color: var(--text-2);
-  font-size: 13px;
-}
-
-.status-detail {
-  margin-left: auto;
-  color: var(--text-3);
-  font-size: 12.5px;
-  text-align: right;
-}
-
-.status-line.ok .status-dot {
+.status-dot.ok {
   background: var(--ok-dot);
   box-shadow: 0 0 0 3px var(--ok-weak);
 }
 
-.status-line.bad .status-dot {
+.status-dot.warn {
+  background: var(--warn);
+  box-shadow: 0 0 0 3px var(--warn-weak);
+}
+
+.status-dot.bad {
   background: var(--bad);
   box-shadow: 0 0 0 3px var(--bad-weak);
 }
 
-.status-line.bad .status-detail {
-  color: var(--bad);
+/* 概览页统计卡（概念稿 2×2 状态卡布局） */
+.stat-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.stat-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  padding: 12px 14px;
+}
+
+.stat-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  margin-bottom: 6px;
+}
+
+.stat-value {
+  font-size: 15px;
+  font-weight: 600;
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.stat-detail {
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 400;
+}
+
+/* 概览页最近消息预览（只读镜像，最多 5 条） */
+.preview-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.preview-item {
+  padding: 7px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.preview-item:last-child {
+  border-bottom: none;
+}
+
+.preview-head {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin-bottom: 1px;
+}
+
+.preview-chat {
+  color: #c4b5fd;
+  font-weight: 600;
+  font-size: 12.5px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.preview-time {
+  margin-left: auto;
+  flex-shrink: 0;
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.preview-text {
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 关于页头部 */
+.about-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.about-head .logo-mark {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  font-size: 24px;
+}
+
+.about-name {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.about-ver {
+  color: var(--text-3);
+  font-size: 12.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .hint {
@@ -532,11 +758,11 @@ button:focus-visible,
   color: rgba(255, 255, 255, 0.85);
   cursor: move;
   backdrop-filter: blur(16px) saturate(1.4);
-  /* 真玻璃拟态：内侧高光模拟边缘折射 + 加深的 tinted 投影，
-     否则暗壁纸上卡片边缘与背景融合（截图诊断结论） */
+  /* v2.7 阴影收敛（用户反馈 0 8px 24px 黑影在壁纸上形成突兀光晕）：
+     只留贴边小柔和影 + 内高光，边缘定义交给 1px 边框 */
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 8px 24px rgba(0, 0, 0, 0.35);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 2px 8px rgba(0, 0, 0, 0.16);
 }
 
 .bar-title {
@@ -570,11 +796,11 @@ button:focus-visible,
 }
 
 .bar-btn.primary {
-  background: var(--accent);
+  background: var(--accent-grad);
 }
 
 .bar-btn.primary:hover {
-  background: var(--accent-hover);
+  filter: brightness(1.12);
 }
 
 .overlay-list {
@@ -589,17 +815,31 @@ button:focus-visible,
    FR-2（v2.3）逐条过期渐隐：剩余寿命 <450ms 时前端加 .expiring，
    过渡完成后由 tick 从 state 移除（移除即可被 GC，无累积占用） */
 .msg-card {
+  position: relative;
   background: rgba(22, 24, 31, var(--opacity, 0.85));
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 12px;
-  padding: 9px 12px;
+  border-radius: var(--radius-lg);
+  padding: 9px 12px 9px 17px;
   color: #e8eaed;
   backdrop-filter: blur(16px) saturate(1.4);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 8px 24px rgba(0, 0, 0, 0.35);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 2px 8px rgba(0, 0, 0, 0.16);
   animation: slide-in 0.18s ease-out;
   transition: opacity 0.45s ease-out;
+}
+
+/* 左侧细色条标识会话颜色（概念稿设计说明；颜色由卡片内联 --chat-color 注入） */
+.msg-card::before {
+  content: "";
+  position: absolute;
+  left: 7px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--chat-color, #a78bfa);
+  opacity: 0.9;
 }
 
 .msg-card.expiring {
@@ -615,10 +855,15 @@ button:focus-visible,
   border-color: rgba(255, 255, 255, 0.28);
 }
 
+/* 概念稿：悬停显示完整内容（解锁态才有 hover；锁定态鼠标穿透收不到事件，纯 CSS 即可） */
+.msg-card.clickable:hover .msg-body {
+  -webkit-line-clamp: unset;
+}
+
 /* 复制成功反馈（P2-8） */
 .copied-flash {
   margin-left: 6px;
-  color: #81c995;
+  color: var(--ok);
 }
 
 @keyframes slide-in {
@@ -642,6 +887,7 @@ button:focus-visible,
 }
 
 .msg-chat {
+  color: var(--chat-color, #a78bfa);
   font-weight: 600;
   font-size: 0.93em;
   overflow: hidden;
@@ -713,11 +959,11 @@ button:focus-visible,
   color: rgba(255, 255, 255, 0.85);
   background: rgba(22, 24, 31, var(--opacity, 0.85));
   border: 1px solid rgba(255, 255, 255, 0.14);
-  border-radius: 12px;
+  border-radius: var(--radius-lg);
   backdrop-filter: blur(16px) saturate(1.4);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.06),
-    0 8px 24px rgba(0, 0, 0, 0.35);
+    inset 0 1px 0 rgba(255, 255, 255, 0.05),
+    0 2px 8px rgba(0, 0, 0, 0.16);
 }
 
 .guide-title {
