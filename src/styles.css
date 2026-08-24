@@ -691,10 +691,13 @@ button:focus-visible,
 
 /* ---------------- 托盘面板窗（v2.8，照概念稿 04 区块） ---------------- */
 
-/* 窗口 232×356 无边框透明，根容器即面板卡：surface 底 + 1px 边 + 大圆角 + 轻阴影 */
+/* 窗口 139×214（=232×356 的 60%）无边框透明；面板按 232×356 设计稿布局，
+   再整体 scale(0.6) 等比缩小（字号/图标/间距同步），视觉即原稿的 60% */
 .tray-menu {
-  width: 100%;
-  height: 100%;
+  width: 232px;
+  height: 356px;
+  transform: scale(0.6);
+  transform-origin: top left;
   display: flex;
   flex-direction: column;
   background: var(--surface);
