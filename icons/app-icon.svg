@@ -1,13 +1,21 @@
 <svg width="1024" height="1024" viewBox="0 0 1024 1024" xmlns="http://www.w3.org/2000/svg">
-  <!-- QWatcher v2.7 应用图标「紫罗兰 Q」：紫渐变圆角方 + 白 Q（圆环气泡意象）+ 右上通知点 -->
+  <!-- QWatcher v0.5.1 应用图标：由用户期望草图（软件截图/final/期望图标.png）实测转矢量。
+       几何全部来自 101px 原图的径向/垂向扫描测量（tmp/measure2.py、measure3.py）：
+       环心(497,497) 外径306/内径168；断口 57.7°~73.5°（尾杠下缘与环下端暗缝，上侧融合）；
+       尾杠沿 45° 过环心、宽108、视觉两端距环心 68→420（圆头伸出环外）；右上点(821,200) r54；
+       圆角 rx≈180；渐变取草图采样 上蓝#4E8DDE → 下紫#7242E8。
+       弧线端点已回撤圆头半径（69px≈16.7°），保证视觉断口恰为测量值。 -->
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
-      <stop offset="0" stop-color="#6d5bf1"/>
-      <stop offset="1" stop-color="#a78bfa"/>
+    <linearGradient id="bg" x1="256" y1="0" x2="768" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#4e8dde"/>
+      <stop offset="1" stop-color="#7242e8"/>
     </linearGradient>
   </defs>
-  <rect width="1024" height="1024" rx="230" fill="url(#bg)"/>
-  <circle cx="500" cy="512" r="240" fill="none" stroke="#ffffff" stroke-width="104"/>
-  <line x1="640" y1="652" x2="762" y2="774" stroke="#ffffff" stroke-width="104" stroke-linecap="round"/>
-  <circle cx="768" cy="256" r="64" fill="#ffffff"/>
+  <rect width="1024" height="1024" rx="180" fill="url(#bg)"/>
+  <!-- Q 环：344° 圆弧，下端 73.5° 圆头端帽，上端 41° 藏于尾杠之下 -->
+  <path d="M 497 734 A 237 237 0 1 1 676 653" fill="none" stroke="#ffffff" stroke-width="138" stroke-linecap="round"/>
+  <!-- 尾巴：45° 圆头粗斜杠，下缘与环之间留暗缝 -->
+  <line x1="583" y1="583" x2="756" y2="756" stroke="#ffffff" stroke-width="108" stroke-linecap="round"/>
+  <!-- 右上小圆点 -->
+  <circle cx="821" cy="200" r="54" fill="#ffffff"/>
 </svg>

@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AppConfig } from "./types";
+import Logo from "./Logo";
 
 /** 托盘面板状态：后端弹窗前推 tray:state；config:updated 广播兜底同步（打开期间设置页改动） */
 interface TrayState {
@@ -88,7 +89,7 @@ export default function TrayMenu() {
   return (
     <div className="tray-menu">
       <div className="tm-head">
-        <span className="logo-mark">Q</span>
+        <Logo size={30} />
         <div className="tm-title">
           <strong>QWatcher</strong>
           <span className="tm-status">

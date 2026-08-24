@@ -130,10 +130,11 @@ QWatcher/
 │   ├── Settings.tsx          # 设置页（侧栏 9 页：概览/消息/外观/悬浮窗/快捷键/启动/高级/诊断/关于；自动保存）
 │   ├── Overlay.tsx           # 悬浮窗（逐条过期渐隐、点击复制、左色条会话色、空态零渲染、首次引导卡）
 │   ├── TrayMenu.tsx          # 托盘面板（点击托盘图标弹出的自定义菜单，替代原生 Win32 菜单）
+│   ├── Logo.tsx              # 应用 logo 内联组件（与 icons/app-icon.svg 同源）
 │   ├── types.ts              # 前端共享类型（AppConfig/Msg 等）
 │   └── styles.css            # 深色紫罗兰设计令牌（:root 变量）+ 全组件样式
 ├── icons/
-│   ├── app-icon.svg          # 应用图标源稿「紫罗兰 Q」（改后重跑 npm run tauri icon icons/app-icon.svg）
+│   ├── app-icon.svg          # 应用图标源稿（照用户期望草图实测转矢量；改后重跑 npm run tauri icon icons/app-icon.svg）
 │   └── app-icon-alt.svg      # 备选概念稿「白气泡紫点」
 └── src-tauri/
     ├── src/

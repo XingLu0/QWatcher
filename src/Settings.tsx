@@ -4,6 +4,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { emit, listen } from "@tauri-apps/api/event";
 import type { ReactNode } from "react";
 import type { AppConfig, Conv, Msg, StatusEvt, StatusSnapshot } from "./types";
+import Logo from "./Logo";
 
 // ---- M2/P2-1 全局快捷键 ----
 
@@ -458,7 +459,7 @@ export default function Settings() {
     <div className="settings">
       <aside className="side-nav">
         <div className="side-logo">
-          <span className="logo-mark">Q</span>
+          <Logo size={30} />
           <span className="side-name">QWatcher</span>
           {version && <span className="ver-badge">v{version}</span>}
         </div>
@@ -835,7 +836,7 @@ export default function Settings() {
           {page === "about" && (
             <section className="card">
               <div className="about-head">
-                <span className="logo-mark">Q</span>
+                <Logo size={44} />
                 <div>
                   <div className="about-name">QWatcher</div>
                   <div className="about-ver">v{version} · 双通道只读 QQ 消息悬浮提醒</div>

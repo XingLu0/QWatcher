@@ -104,21 +104,6 @@ body {
   padding: 0 10px;
 }
 
-/* 纯 CSS logo 方标（与 app-icon 同构：紫渐变圆角方 + 白 Q） */
-.logo-mark {
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  background: var(--accent-grad);
-  color: #fff;
-  font-weight: 700;
-  font-size: 17px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
 .side-name {
   font-size: 15px;
   font-weight: 600;
@@ -599,13 +584,6 @@ button:focus-visible,
   align-items: center;
   gap: 12px;
   margin-bottom: 12px;
-}
-
-.about-head .logo-mark {
-  width: 44px;
-  height: 44px;
-  border-radius: 12px;
-  font-size: 24px;
 }
 
 .about-name {
