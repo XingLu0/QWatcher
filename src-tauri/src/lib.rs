@@ -1163,8 +1163,8 @@ fn take_emit_slot(map: &mut HashMap<String, (i64, Channel)>, key: &str, channel:
     true
 }
 
-/// 托盘面板逻辑尺寸 = 设计稿 232×356 的 60%（前端 .tray-menu 按 232×356 布局再 scale(0.6)）
-const TRAY_MENU_LOGICAL: (f64, f64) = (139.0, 214.0);
+/// 托盘面板逻辑尺寸 = 设计稿 232×356 的 80%（前端 .tray-menu 按 232×356 布局再 scale(0.8)）
+const TRAY_MENU_LOGICAL: (f64, f64) = (186.0, 285.0);
 
 /// 推送给托盘面板的状态（头部运行态 + 两处勾选）
 #[derive(Clone, serde::Serialize)]
