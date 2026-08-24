@@ -1,6 +1,5 @@
-<h1 style="text-align: center;">
-QWatcher
-</h1>
+<h1 align="center">QWatcher</h1>
+
 
 
 QWatcher是一个置顶、半透明的悬浮窗，只显示你关注的群和好友的动态，其余一概不打扰。
@@ -18,15 +17,15 @@ QWatcher 通过 Windows 系统通知和无障碍接口（UI Automation）**只�
 
 ## 运行展示
 
-<p style="text-align: center; font-weight: bold;">
-设置页 · 概览
+<p align="center">
+	<strong>设置页 · 概览</strong>
 </p>
 
 <img src="screenshots/preview-settings.png" width="720" alt="设置页截图" />
 
-| 设置页 | 悬浮窗 | 托盘面板 |
-|:---:|:---:|:---:|
-| <img src="screenshots/preview-settings.png" width="720" alt="设置页截图" /> | <img src="screenshots/preview-overlay.png" width="300" alt="悬浮窗截图" /> | <img src="screenshots/preview-tray.png" width="180" alt="托盘面板截图" /> |
+| 悬浮窗 | 托盘面板 |
+|:---:|:---:|
+| <img src="screenshots/preview-overlay.png" width="300" alt="悬浮窗截图" /> | <img src="screenshots/preview-tray.png" width="180" alt="托盘面板截图" /> |
 
 ## 特性
 
