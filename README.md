@@ -1,8 +1,9 @@
-<p align="center">
+<h1 style="text-align: center;">
+QWatcher
+</h1>
 
-# QWatcher
 
-打游戏时也想看到 QQ 群消息。QWatcher是一个置顶、半透明、鼠标可穿透的悬浮窗，只显示你关注的群和好友的动态，其余一概不打扰。
+QWatcher是一个置顶、半透明的悬浮窗，只显示你关注的群和好友的动态，其余一概不打扰。
 
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078d6)](https://github.com/XingLu0/QWatcher)
 [![Rust](https://img.shields.io/badge/Rust-1.75%2B-dea584)](https://www.rust-lang.org/)
@@ -11,24 +12,21 @@
 [![CI](https://github.com/XingLu0/QWatcher/actions/workflows/ci.yml/badge.svg)](https://github.com/XingLu0/QWatcher/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
 
-</p>
-
 QWatcher 通过 Windows 系统通知和无障碍接口（UI Automation）**只读**地拿到 QQ 的新消息，用悬浮窗展示给你。且不注入进程、不 Hook、不联网。
 
 ---
 
 ## 运行展示
 
-<p align="center">
-**设置页 · 概览**
-
+<p style="text-align: center; font-weight: bold;">
+设置页 · 概览
 </p>
 
 <img src="screenshots/preview-settings.png" width="720" alt="设置页截图" />
 
-| 悬浮窗 | 托盘面板 |
-|:---:|:---:|
-| <img src="screenshots/preview-overlay.png" width="300" alt="悬浮窗截图" /> | <img src="screenshots/preview-tray.png" width="180" alt="托盘面板截图" /> |
+| 设置页 | 悬浮窗 | 托盘面板 |
+|:---:|:---:|:---:|
+| <img src="screenshots/preview-settings.png" width="720" alt="设置页截图" /> | <img src="screenshots/preview-overlay.png" width="300" alt="悬浮窗截图" /> | <img src="screenshots/preview-tray.png" width="180" alt="托盘面板截图" /> |
 
 ## 特性
 
