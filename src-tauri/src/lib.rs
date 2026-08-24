@@ -9,9 +9,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
-use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, WindowEvent};
+use tauri::tray::{TrayIconBuilder, TrayIconEvent};
+use tauri::webview::WebviewWindowBuilder;
+use tauri::{
+    AppHandle, Emitter, Manager, PhysicalPosition, Position, Size, WebviewUrl, WindowEvent,
+};
 use tauri_plugin_global_shortcut::{
     GlobalShortcutExt, Shortcut as HotkeyCombo, ShortcutEvent, ShortcutState,
 };
@@ -48,17 +50,6 @@ pub struct SharedState {
     pub notify_gate: Arc<AtomicBool>,
     /// P2-7：关注词命中时间戳（近 24h 滑窗，仅内存），get_watch_hits 展示
     pub watch_hits: Arc<Mutex<HashMap<String, Vec<i64>>>>,
-}
-
-/// 托盘透明度档位（0%-100% 每 10% 一档）
-const OPACITY_LEVELS: [f64; 11] = [0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9, 1.0];
-
-/// 托盘菜单项句柄（用于同步勾选态）
-struct TrayItems {
-    overlay: CheckMenuItem<tauri::Wry>,
-    pause: CheckMenuItem<tauri::Wry>,
-    win_opacity_items: Vec<CheckMenuItem<tauri::Wry>>,
-    txt_opacity_items: Vec<CheckMenuItem<tauri::Wry>>,
 }
 
 /// 通道标识
@@ -192,7 +183,7 @@ fn apply_config_to_windows(app: &AppHandle, cfg: &AppConfig) {
     }
 }
 
-/// 持久化 + 应用 + 广播 + 同步托盘勾选态
+/// 持久化 + 应用 + 广播（托盘面板勾选态由前端监听 config:updated 自行刷新）
 fn sync_all(app: &AppHandle) {
     let cfg = app.state::<SharedState>().config.read().unwrap().clone();
     // 监听线程侧门阀：暂停或通知通道停用时丢弃新通知（P0-3/P2-11）。
@@ -204,19 +195,6 @@ fn sync_all(app: &AppHandle) {
     let _ = config::save(app, &cfg);
     apply_config_to_windows(app, &cfg);
     let _ = app.emit("config:updated", &cfg);
-    if let Some(items) = app.try_state::<TrayItems>() {
-        let _ = items.overlay.set_checked(cfg.overlay_visible);
-        let _ = items.pause.set_checked(cfg.paused);
-        // 透明度档位勾选同步（背景/文字两组，按整百分数比对，都不相等则全不勾）
-        let cur_win = (cfg.opacity * 100.0).round() as i32;
-        for (item, lvl) in items.win_opacity_items.iter().zip(OPACITY_LEVELS) {
-            let _ = item.set_checked((lvl * 100.0).round() as i32 == cur_win);
-        }
-        let cur_txt = (cfg.text_opacity * 100.0).round() as i32;
-        for (item, lvl) in items.txt_opacity_items.iter().zip(OPACITY_LEVELS) {
-            let _ = item.set_checked((lvl * 100.0).round() as i32 == cur_txt);
-        }
-    }
 }
 
 #[tauri::command]
@@ -526,6 +504,53 @@ fn show_main_window(app: AppHandle) {
         let _ = w.show();
         let _ = w.set_focus();
     }
+}
+
+/// 托盘面板动作入口（前端 TrayMenu 点击后 invoke；替代 v2.8 移除的原生菜单 on_menu_event）。
+/// 除 quit 外统一收起面板；toggle 后重推 tray:state 让下次打开即时正确。
+#[tauri::command]
+fn tray_action(app: AppHandle, action: String) -> Result<(), String> {
+    match action.as_str() {
+        "toggle-overlay" | "toggle-pause" => {
+            {
+                let state = app.state::<SharedState>();
+                let mut cfg = state.config.write().unwrap();
+                if action == "toggle-overlay" {
+                    cfg.overlay_visible = !cfg.overlay_visible;
+                } else {
+                    cfg.paused = !cfg.paused;
+                }
+            }
+            sync_all(&app);
+            let cfg = app.state::<SharedState>().config.read().unwrap().clone();
+            let _ = app.emit_to(
+                "tray-menu",
+                "tray:state",
+                TrayState {
+                    visible: cfg.overlay_visible,
+                    paused: cfg.paused,
+                },
+            );
+        }
+        "clear" => {
+            // P2-8：一键清空悬浮窗卡片（overlay 窗口监听 qq:clear）
+            let _ = app.emit("qq:clear", ());
+        }
+        "open-settings" | "open-diagnostics" => {
+            show_main_window(app.clone());
+            if action == "open-diagnostics" {
+                // 设置页监听后直达「诊断与调试」页
+                let _ = app.emit_to("main", "nav:page", "diagnostics");
+            }
+        }
+        "dismiss" => {}
+        "quit" => app.exit(0),
+        _ => return Err(format!("未知托盘动作: {action}")),
+    }
+    if let Some(w) = app.get_webview_window("tray-menu") {
+        let _ = w.hide();
+    }
+    Ok(())
 }
 
 /// 更新指定通道的状态（变化才 emit，并写入缓存供前端启动时拉取）
@@ -1138,144 +1163,98 @@ fn take_emit_slot(map: &mut HashMap<String, (i64, Channel)>, key: &str, channel:
     true
 }
 
-/// 生成一组透明度档位菜单项（prefix=win/txt，id 如 win20/txt100）
-fn build_opacity_items(
-    app: &tauri::App,
-    prefix: &str,
-    cur_pct: i32,
-) -> tauri::Result<Vec<CheckMenuItem<tauri::Wry>>> {
-    let mut items = Vec::new();
-    for lvl in OPACITY_LEVELS {
-        let pct = (lvl * 100.0).round() as i32;
-        items.push(CheckMenuItem::with_id(
-            app,
-            format!("{prefix}{pct}"),
-            format!("{pct}%"),
-            true,
-            pct == cur_pct,
-            None::<&str>,
-        )?);
-    }
-    Ok(items)
+/// 托盘面板逻辑尺寸（与前端 .tray-menu 样式一致）
+const TRAY_MENU_LOGICAL: (f64, f64) = (232.0, 356.0);
+
+/// 推送给托盘面板的状态（头部运行态 + 两处勾选）
+#[derive(Clone, serde::Serialize)]
+struct TrayState {
+    visible: bool,
+    paused: bool,
 }
 
-/// 构建系统托盘。按语义分组（分隔线隔开）：
-/// 设置 / 悬浮窗+清空 / 透明度 / 暂停 / 退出
-fn build_tray(app: &tauri::App) -> tauri::Result<()> {
+/// 预建隐藏的托盘面板窗（setup 调用一次；show_tray_menu 容错路径也会调用）
+fn create_tray_menu_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    WebviewWindowBuilder::new(app, "tray-menu", WebviewUrl::App("index.html".into()))
+        .title("QWatcher")
+        .visible(false)
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .skip_taskbar(true)
+        .shadow(false)
+        .resizable(false)
+        .focused(false)
+        .disable_drag_drop_handler()
+        .inner_size(TRAY_MENU_LOGICAL.0, TRAY_MENU_LOGICAL.1)
+        .build()
+}
+
+/// 弹出托盘面板：任务栏在屏幕下半 → 面板弹到图标上方，否则下方；右缘对齐并 clamp 进显示器。
+/// 光标/图标矩形与 set_position 全程物理 px 直传，避免 DPI 换算错位。
+fn show_tray_menu(
+    app: &AppHandle,
+    cursor: PhysicalPosition<f64>,
+    icon: tauri::Rect,
+) -> tauri::Result<()> {
+    let win = match app.get_webview_window("tray-menu") {
+        Some(w) => w,
+        None => create_tray_menu_window(app)?, // 预建窗丢失时重建（容错）
+    };
+    let scale = win.scale_factor()?.max(1.0);
+    let (pw, ph) = (TRAY_MENU_LOGICAL.0 * scale, TRAY_MENU_LOGICAL.1 * scale);
+    let (mw, mh) = match win.monitor_from_point(cursor.x, cursor.y)? {
+        Some(m) => (m.size().width as f64, m.size().height as f64),
+        None => (1920.0, 1080.0), // 取不到显示器时的兜底（极罕见）
+    };
+    // Rect 的 position/size 是枚举（Position/Size），取物理值参与计算
+    let (ix, iy, iw, ih) = match (icon.position, icon.size) {
+        (Position::Physical(p), Size::Physical(s)) => {
+            (p.x as f64, p.y as f64, s.width as f64, s.height as f64)
+        }
+        // 非物理坐标（不应发生在 Windows）：退化为以光标为图标锚点
+        _ => (cursor.x, cursor.y, 16.0 * scale, 16.0 * scale),
+    };
+    let icon_cx = ix + iw / 2.0;
+    let taskbar_bottom = iy + ih > mh * 0.7;
+    let mut x = icon_cx - pw;
+    let mut y = if taskbar_bottom {
+        iy - ph - 8.0 * scale
+    } else {
+        iy + ih + 8.0 * scale
+    };
+    x = x.clamp(8.0, (mw - pw - 8.0).max(8.0));
+    y = y.clamp(8.0, (mh - ph - 8.0).max(8.0));
+    win.set_position(PhysicalPosition::new(x.round(), y.round()))?;
+    // 打开前推送当前状态，面板头部与勾选态即时正确
     let cfg = app.state::<SharedState>().config.read().unwrap().clone();
+    let _ = app.emit_to(
+        "tray-menu",
+        "tray:state",
+        TrayState {
+            visible: cfg.overlay_visible,
+            paused: cfg.paused,
+        },
+    );
+    win.show()?;
+    win.set_focus()?;
+    Ok(())
+}
 
-    let settings = MenuItem::with_id(app, "settings", "显示设置", true, None::<&str>)?;
-    let overlay = CheckMenuItem::with_id(
-        app,
-        "overlay",
-        "显示悬浮窗",
-        true,
-        cfg.overlay_visible,
-        None::<&str>,
-    )?;
-    let pause = CheckMenuItem::with_id(app, "pause", "暂停监听", true, cfg.paused, None::<&str>)?;
-    let clear_msgs = MenuItem::with_id(app, "clear-msgs", "清空消息", true, None::<&str>)?;
-    let win_items = build_opacity_items(app, "win", (cfg.opacity * 100.0).round() as i32)?;
-    let txt_items = build_opacity_items(app, "txt", (cfg.text_opacity * 100.0).round() as i32)?;
-    let win_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = win_items
-        .iter()
-        .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
-        .collect();
-    let txt_refs: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = txt_items
-        .iter()
-        .map(|i| i as &dyn tauri::menu::IsMenuItem<tauri::Wry>)
-        .collect();
-    let win_menu = Submenu::with_id_and_items(app, "win-opacity", "背景透明度", true, &win_refs)?;
-    let txt_menu = Submenu::with_id_and_items(app, "txt-opacity", "文字透明度", true, &txt_refs)?;
-    // 分隔线按语义分组：设置 ‖ 悬浮窗+清空 ‖ 透明度 ‖ 暂停 ‖ 退出
-    let sep1 = PredefinedMenuItem::separator(app)?;
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let sep3 = PredefinedMenuItem::separator(app)?;
-    let sep4 = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        app,
-        &[
-            &settings,
-            &sep1,
-            &overlay,
-            &clear_msgs,
-            &sep2,
-            &win_menu,
-            &txt_menu,
-            &sep3,
-            &pause,
-            &sep4,
-            &quit,
-        ],
-    )?;
-
-    app.manage(TrayItems {
-        overlay: overlay.clone(),
-        pause: pause.clone(),
-        win_opacity_items: win_items,
-        txt_opacity_items: txt_items,
-    });
-
+/// 构建系统托盘。v2.8：原生 Win32 菜单换成自定义托盘面板（照概念稿 04 区块）——
+/// 原生菜单无法自定义样式（图标菜单项/头部状态/悬停高亮都做不到），
+/// 点击托盘图标（左/右键）弹出无边框 Webview 窗「tray-menu」。
+fn build_tray(app: &tauri::App) -> tauri::Result<()> {
     let mut tray = TrayIconBuilder::with_id("tray")
         .tooltip("QQ 消息悬浮窗")
-        .menu(&menu)
-        .on_menu_event(|app, event| match event.id.as_ref() {
-            "settings" => {
-                if let Some(w) = app.get_webview_window("main") {
-                    let _ = w.show();
-                    let _ = w.set_focus();
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| {
+            // 左/右键都弹面板；position/rect 为物理 px，与 set_position 同单位直传
+            if let TrayIconEvent::Click { position, rect, .. } = event {
+                if let Err(e) = show_tray_menu(tray.app_handle(), position, rect) {
+                    log::warn!("托盘面板弹出失败: {e}");
                 }
             }
-            "overlay" => {
-                let state = app.state::<SharedState>();
-                let mut cfg = state.config.write().unwrap();
-                cfg.overlay_visible = !cfg.overlay_visible;
-                drop(cfg);
-                sync_all(app);
-            }
-            "pause" => {
-                let state = app.state::<SharedState>();
-                let mut cfg = state.config.write().unwrap();
-                cfg.paused = !cfg.paused;
-                drop(cfg);
-                sync_all(app);
-            }
-            "clear-msgs" => {
-                // P2-8：托盘一键清空悬浮窗卡片（overlay 窗口监听 qq:clear）
-                let _ = app.emit("qq:clear", ());
-            }
-            id if id.starts_with("win") => {
-                // 托盘背景透明度档位：win20..win100
-                if let Ok(pct) = id[3..].parse::<i32>() {
-                    if OPACITY_LEVELS
-                        .iter()
-                        .any(|l| (l * 100.0).round() as i32 == pct)
-                    {
-                        app.state::<SharedState>().config.write().unwrap().opacity =
-                            pct as f64 / 100.0;
-                        sync_all(app);
-                    }
-                }
-            }
-            id if id.starts_with("txt") => {
-                // 托盘文字透明度档位：txt20..txt100
-                if let Ok(pct) = id[3..].parse::<i32>() {
-                    if OPACITY_LEVELS
-                        .iter()
-                        .any(|l| (l * 100.0).round() as i32 == pct)
-                    {
-                        app.state::<SharedState>()
-                            .config
-                            .write()
-                            .unwrap()
-                            .text_opacity = pct as f64 / 100.0;
-                        sync_all(app);
-                    }
-                }
-            }
-            "quit" => app.exit(0),
-            _ => {}
         });
     // 图标缺失时优雅降级为空图标，不再 panic（P3-11）
     match app.default_window_icon() {
@@ -1411,6 +1390,9 @@ pub fn run() {
 
             build_tray(app)?;
 
+            // 预建隐藏的托盘面板窗（点击托盘图标时 show，避免首次点击的建窗延迟）
+            create_tray_menu_window(&handle)?;
+
             // 全局快捷键按配置注册（P2-1）；失败不阻塞启动，信息见设置页
             apply_shortcuts(&handle);
 
@@ -1442,6 +1424,10 @@ pub fn run() {
                     let state = window.app_handle().state::<SharedState>();
                     *state.geometry_dirty.lock().unwrap() = Some(Instant::now());
                 }
+                // 托盘面板失焦即收起（点击面板外部关闭；Esc 走 tray_action dismiss）
+                WindowEvent::Focused(false) if window.label() == "tray-menu" => {
+                    let _ = window.hide();
+                }
                 _ => {}
             }
         })
@@ -1460,7 +1446,8 @@ pub fn run() {
             get_shortcut_error,
             get_watch_hits,
             export_diagnostics,
-            show_main_window
+            show_main_window,
+            tray_action
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

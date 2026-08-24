@@ -335,6 +335,8 @@ export default function Settings() {
     const uN = listen<StatusEvt>("qq:notify-status", (e) => setStatus((prev) => ({ ...prev, notify: e.payload })));
     // v2.7 概览页：最近消息只读镜像（最多 5 条，仅内存不落盘）
     const uM = listen<Msg>("qq:new-message", (e) => setRecent((prev) => [e.payload, ...prev].slice(0, 5)));
+    // v2.8 托盘面板「诊断与调试」直达对应页
+    const uP = listen<string>("nav:page", (e) => setPage(e.payload as PageId));
     const u2 = listen<AppConfig>("config:updated", (e) => {
       // 自己刚保存触发的回声只忽略一次（比对后即清标记）
       if (lastSavedJson.current !== null && JSON.stringify(e.payload) === lastSavedJson.current) {
@@ -349,6 +351,7 @@ export default function Settings() {
       uS.then((f) => f());
       uN.then((f) => f());
       uM.then((f) => f());
+      uP.then((f) => f());
       u2.then((f) => f());
     };
   }, []);
