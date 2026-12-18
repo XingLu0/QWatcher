@@ -3,14 +3,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import type { AppConfig } from "./types";
 import Logo from "./Logo";
+import { listenerState } from "./settingsModel";
+import { useChannelStatus } from "./useChannelStatus";
 
 /** 托盘面板状态：后端弹窗前推 tray:state；config:updated 广播兜底同步（打开期间设置页改动） */
-interface TrayState {
-  visible: boolean;
-  paused: boolean;
-}
+type TrayState = Pick<AppConfig, "overlay_visible" | "paused" | "notify_enabled" | "uia_enabled">;
 
-/** 2px 圆角线性图标容器，与设置页侧栏同风格 */
+/** 托盘命令图标 */
 function TmIcon({ children }: { children: ReactNode }) {
   return (
     <svg
@@ -32,18 +31,16 @@ function TmIcon({ children }: { children: ReactNode }) {
 function Item({
   icon,
   label,
-  active,
   check,
   onClick,
 }: {
   icon: ReactNode;
   label: string;
-  active?: boolean;
   check?: boolean;
   onClick: () => void;
 }) {
   return (
-    <button className={"tm-item" + (active ? " active" : "")} onClick={onClick}>
+    <button className="tm-item" aria-pressed={check} onClick={onClick}>
       <TmIcon>{icon}</TmIcon>
       <span className="tm-label">{label}</span>
       {check && (
@@ -64,15 +61,24 @@ function Item({
   );
 }
 
-/** 自定义托盘面板（v2.8，照概念稿 04 区块）：替代无法定制的 Win32 原生托盘菜单 */
+/** 自定义托盘面板 */
 export default function TrayMenu() {
-  const [st, setSt] = useState<TrayState>({ visible: true, paused: false });
+  const [st, setSt] = useState<TrayState>({
+    overlay_visible: true,
+    paused: false,
+    notify_enabled: true,
+    uia_enabled: true,
+  });
+  const status = useChannelStatus();
+  const state = listenerState(st, status);
+  const [failed, setFailed] = useState(false);
 
   useEffect(() => {
-    const u1 = listen<TrayState>("tray:state", (e) => setSt(e.payload));
-    const u2 = listen<AppConfig>("config:updated", (e) =>
-      setSt({ visible: e.payload.overlay_visible, paused: e.payload.paused }),
-    );
+    const u1 = listen<TrayState>("tray:state", (e) => {
+      setFailed(false);
+      setSt(e.payload);
+    });
+    const u2 = listen<AppConfig>("config:updated", (e) => setSt(e.payload));
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") void invoke("tray_action", { action: "dismiss" });
     };
@@ -84,17 +90,17 @@ export default function TrayMenu() {
     };
   }, []);
 
-  const act = (action: string) => void invoke("tray_action", { action });
+  const act = (action: string) => void invoke("tray_action", { action }).catch(() => setFailed(true));
 
   return (
     <div className="tray-menu">
       <div className="tm-head">
-        <Logo size={30} />
+        <Logo size={24} />
         <div className="tm-title">
           <strong>QWatcher</strong>
           <span className="tm-status">
-            <span className={"status-dot " + (st.paused ? "warn" : "ok")} />
-            {st.paused ? "已暂停" : "运行中 · 监听中"}
+            <span className={"status-dot " + (failed ? "bad" : state.variant)} />
+            {failed ? "操作失败，请重试" : state.label}
           </span>
         </div>
       </div>
@@ -102,8 +108,7 @@ export default function TrayMenu() {
         <Item
           icon={<rect x="3" y="4" width="18" height="13" rx="2" />}
           label="显示悬浮窗"
-          active={st.visible}
-          check={st.visible}
+          check={st.overlay_visible}
           onClick={() => act("toggle-overlay")}
         />
         <Item
@@ -118,20 +123,18 @@ export default function TrayMenu() {
           onClick={() => act("clear")}
         />
         <Item
-          icon={<path d="M9 5v14M15 5v14" />}
-          label="暂停监听"
-          active={st.paused}
-          check={st.paused}
+          icon={st.paused ? <path d="m6 4 13 8-13 8z" /> : <path d="M9 5v14M15 5v14" />}
+          label={st.paused ? "恢复监听" : "暂停监听"}
           onClick={() => act("toggle-pause")}
         />
         <Item
           icon={
             <>
-              <circle cx="12" cy="12" r="3" />
-              <path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M19.1 4.9L17 7M7 17l-2.1 2.1" />
+              <rect x="3" y="4" width="18" height="16" rx="2" />
+              <path d="M3 9h18M6 6.5h.1M9 6.5h.1" />
             </>
           }
-          label="设置"
+          label="打开主窗口"
           onClick={() => act("open-settings")}
         />
         <Item icon={<path d="M3 12h4l3-8 4 16 3-8h4" />} label="诊断与调试" onClick={() => act("open-diagnostics")} />

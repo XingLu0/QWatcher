@@ -1,14 +1,16 @@
 {
   "name": "qwatcher",
   "private": true,
-  "version": "0.5.1",
+  "version": "0.6.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
     "lint": "eslint src",
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
     "format": "prettier --write src",
+    "icons": "tauri icon icons/app-icon.svg",
     "tauri": "tauri"
   },
   "dependencies": {

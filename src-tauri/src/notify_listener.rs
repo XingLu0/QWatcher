@@ -5,7 +5,7 @@
 //!   MTA + thread-park 会永久挂起（此前误判为"无包标识应用被禁"）；
 //!   STA + PeekMessage 泵则正常完成，且**无需 MSIX 打包**，本机已授权 Allowed。
 //! - 通知按 Id 增量 diff（通知被清理/移除时 Id 消失，seen 集合随之收缩）。
-//! - QQ 通知的 AUMID 恰为 "QQ"，用 AppInfo().AppUserModelId() 精确过滤；
+//! - 依据 QQ 的 AUMID 过滤（兼容带前后缀的标识）；
 //!   text 节点：第 1 个=群名，第 2 个="发送者：内容"全文。
 //!
 //! P0-2/P0-3（PRD v2.1）：初始化失败不再静默退出线程——改为指数退避重试并
@@ -15,7 +15,6 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::Sender;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -37,6 +36,8 @@ pub struct NotifyItem {
     pub chat: String,
     /// "发送者：内容"全文（由主循环拆分为结构化 sender/text 后再推送前端）
     pub body: String,
+    /// 通知产生时间，用于过滤暂停期间创建、恢复后才读到的通知。
+    pub created_at: Option<i64>,
 }
 
 /// 状态上报回调：(ok, detail)。由 lib.rs 提供，负责缓存、去重 emit 与落盘日志。
@@ -50,9 +51,9 @@ fn backoff_secs(attempt: u32) -> u64 {
 /// 启动监听线程。外层为自愈循环（NFR-2：禁止一失败就永久 return）：
 /// run_session 因 COM 等致命原因返回后，按退避间隔整轮重建并持续上报状态。
 /// `gate` = 暂停 || 通知通道停用（P0-3/P2-11）：true 期间照常维护 seen 集合
-/// （保持"跳过存量"语义）但丢弃新通知，恢复后不补报。由 lib.rs 的 sync_all 统一维护。
+/// （保持"跳过存量"语义）但丢弃新通知，恢复后不补报。由配置写入路径 统一维护。
 pub fn spawn(
-    tx: Sender<NotifyItem>,
+    deliver: impl Fn(NotifyItem) + Send + 'static,
     interval_ms: u64,
     gate: Arc<AtomicBool>,
     report: StatusReporter,
@@ -61,7 +62,7 @@ pub fn spawn(
         let mut attempt: u32 = 0;
         loop {
             // SAFETY: COM API 调用，仅使用本线程初始化的 STA
-            match unsafe { run_session(&tx, &gate, &report, interval_ms) } {
+            match unsafe { run_session(&deliver, &gate, &report, interval_ms) } {
                 Ok(()) => {
                     log::info!("[notify] 监听会话正常结束");
                     return;
@@ -83,7 +84,7 @@ pub fn spawn(
 /// 单次监听会话：COM 初始化 → 申请权限（含授权等待）→ 监听循环。
 /// 返回 Err 表示需整轮重建（COM 层失败）；监听期瞬时错误在内部消化不上抛。
 unsafe fn run_session(
-    tx: &Sender<NotifyItem>,
+    deliver: &impl Fn(NotifyItem),
     gate: &Arc<AtomicBool>,
     report: &StatusReporter,
     interval_ms: u64,
@@ -158,16 +159,20 @@ unsafe fn run_session(
     let mut aumid_logged = false;
 
     loop {
-        thread::sleep(Duration::from_millis(interval_ms.max(500)));
+        if !first || consecutive_err != 0 {
+            thread::sleep(Duration::from_millis(interval_ms.max(500)));
+        }
         // GetNotificationsAsync → 泵等待 → 取结果，任一步失败走降级计数
         let mut fetched = None;
         if let Ok(op) = listener.GetNotificationsAsync(NotificationKinds::Toast) {
             pump_until_done(&op);
             if let Ok(list) = op.GetResults() {
-                fetched = Some(list);
+                if let Ok(n) = list.Size() {
+                    fetched = Some((list, n));
+                }
             }
         }
-        let Some(list) = fetched else {
+        let Some((list, n)) = fetched else {
             consecutive_err += 1;
             if consecutive_err >= 3 && !degraded_reported {
                 degraded_reported = true;
@@ -176,10 +181,6 @@ unsafe fn run_session(
                     format!("通知读取连续失败 {consecutive_err} 次，通道降级中；若你在系统设置中关闭了权限请重新开启，恢复读取后将自动上报"),
                 );
             }
-            continue;
-        };
-        let Ok(n) = list.Size() else {
-            consecutive_err += 1;
             continue;
         };
         consecutive_err = 0;
@@ -219,7 +220,16 @@ unsafe fn run_session(
                 log::debug!("[notify] 实际 AUMID: {}", aumid.unwrap_or_default());
             }
             if let Some((chat, body)) = parse_texts(&un) {
-                let _ = tx.send(NotifyItem { chat, body });
+                // WinRT DateTime 从 1601 年起每 100ns 一单位，转换到 Unix 毫秒。
+                let created_at = un
+                    .CreationTime()
+                    .ok()
+                    .map(|t| t.UniversalTime / 10_000 - 11_644_473_600_000);
+                deliver(NotifyItem {
+                    chat,
+                    body,
+                    created_at,
+                });
             }
         }
         seen = cur;
@@ -245,7 +255,9 @@ unsafe fn parse_texts(un: &UserNotification) -> Option<(String, String)> {
                     texts.push(s);
                 }
             }
-            let _ = it.MoveNext();
+            if !it.MoveNext().unwrap_or(false) {
+                break;
+            }
         }
     }
     // P1-6 兼容 QQ 改版单节点合并格式："群名：内容"按首个全角冒号拆分；

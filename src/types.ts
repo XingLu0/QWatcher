@@ -28,7 +28,7 @@ export type AppConfig = {
 
 /// 一条消息卡片（P3-9：后端直接给结构化 sender/text，前端不再二次解析）。
 /// 每条消息独立成卡、不做连发聚合（用户决策：聚合会在分神时丢失同群其他消息）
-export type Msg = { chat: string; sender: string; text: string; at: number };
+export type Msg = { id: number; chat: string; sender: string; text: string; at: number };
 
 /// 设置页扫描到的会话项（P3-4 补 unread 可选字段）
 export type Conv = {
@@ -41,5 +41,20 @@ export type Conv = {
 };
 
 /// P0-2 分通道健康状态（通知通道 / UIA 通道各一行）
-export type StatusEvt = { channel: "uia" | "notify"; ok: boolean; detail: string; paused: boolean };
+export type StatusEvt = { channel: "uia" | "notify"; ok: boolean; waiting: boolean; detail: string };
 export type StatusSnapshot = { uia: StatusEvt | null; notify: StatusEvt | null };
+
+// 只有表单字段参与防抖，显隐、锁定、暂停与窗口位置都有独立的即时操作。
+export type SettingsPatch = Partial<
+  Omit<
+    AppConfig,
+    | "config_version"
+    | "overlay_locked"
+    | "overlay_visible"
+    | "paused"
+    | "overlay_x"
+    | "overlay_y"
+    | "overlay_w"
+    | "overlay_h"
+  >
+>;

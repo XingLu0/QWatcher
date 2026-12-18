@@ -15,7 +15,7 @@ jobs:
       - name: Setup Node
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: npm
 
       - name: Setup Rust
@@ -31,8 +31,17 @@ jobs:
       - name: Install frontend deps
         run: npm ci
 
+      - name: Check Windows icons against the source SVG
+        run: |
+          npm run icons
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          git diff --exit-code -- src-tauri/icons/icon.ico ':(top,glob)src-tauri/icons/*.png'
+
       - name: Frontend lint
         run: npm run lint
+
+      - name: Frontend tests
+        run: npm test
 
       - name: Frontend build (tsc + vite)
         run: npm run build

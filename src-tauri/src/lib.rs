@@ -1,13 +1,15 @@
 mod config;
+mod messages;
+mod monitor;
 mod notify_listener;
 mod shortcuts;
 mod uia;
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex, RwLock};
 use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tauri::tray::{TrayIconBuilder, TrayIconEvent};
 use tauri::webview::WebviewWindowBuilder;
@@ -17,7 +19,6 @@ use tauri::{
 use tauri_plugin_global_shortcut::{
     GlobalShortcutExt, Shortcut as HotkeyCombo, ShortcutEvent, ShortcutState,
 };
-use uiautomation::UIAutomation;
 
 use config::AppConfig;
 
@@ -33,23 +34,20 @@ pub enum HotkeyAction {
 
 /// 全局共享状态（轮询线程、命令、托盘共用）
 pub struct SharedState {
-    pub config: Arc<RwLock<AppConfig>>,
-    /// UIA 通道最新状态缓存
-    pub status_uia: Arc<Mutex<Option<StatusEvent>>>,
-    /// 通知通道最新状态缓存
-    pub status_notify: Arc<Mutex<Option<StatusEvent>>>,
-    /// 启动警告（如配置损坏提示）；设置页拉取一次即清空
-    pub startup_warnings: Arc<Mutex<Vec<String>>>,
-    /// 悬浮窗几何脏标记（Moved/Resized 防抖落盘，P1-8）
-    pub geometry_dirty: Arc<Mutex<Option<Instant>>>,
+    pub config: RwLock<AppConfig>,
+    pub status_uia: Mutex<Option<StatusEvent>>,
+    pub status_notify: Mutex<Option<StatusEvent>>,
+    pub startup_warnings: Vec<String>,
+    /// 容量为 1 的唤醒队列，重复事件可合并，不必在空闲时持续轮询。
+    pub geometry_dirty: SyncSender<()>,
+    pub uia_wake: SyncSender<()>,
     /// 已成功注册的全局热键表（parse 后的组合键 -> 动作），apply_shortcuts 维护
-    pub shortcut_map: Arc<RwLock<Vec<(HotkeyCombo, HotkeyAction)>>>,
+    pub shortcut_map: RwLock<Vec<(HotkeyCombo, HotkeyAction)>>,
     /// 快捷键注册失败信息（冲突/格式无效），None=全部正常；设置页拉取展示
-    pub shortcut_error: Arc<Mutex<Option<String>>>,
-    /// 监听线程门阀：true=丢弃新通知（暂停或通知通道停用，P0-3/P2-11）；由 sync_all 统一维护
+    pub shortcut_error: Mutex<Option<String>>,
+    /// 监听线程门阀：true=丢弃新通知（暂停或通知通道停用，P0-3/P2-11）
     pub notify_gate: Arc<AtomicBool>,
-    /// P2-7：关注词命中时间戳（近 24h 滑窗，仅内存），get_watch_hits 展示
-    pub watch_hits: Arc<Mutex<HashMap<String, Vec<i64>>>>,
+    pub inbox: Mutex<messages::Inbox>,
 }
 
 /// 通道标识
@@ -60,23 +58,13 @@ pub enum Channel {
     Notify,
 }
 
-/// 推送给前端 overlay 的新消息事件。
-/// P3-9：后端直接给结构化 sender/text，前端不再二次解析（消灭 URL 误拆）。
-#[derive(Clone, serde::Serialize)]
-pub struct MessageEvent {
-    pub chat: String,
-    pub sender: String,
-    pub text: String,
-    pub at: i64,
-}
-
 /// 单通道健康状态事件（P0-2：分通道上报，通道挂了用户看得见）
 #[derive(Clone, serde::Serialize, PartialEq)]
 pub struct StatusEvent {
     pub channel: Channel,
     pub ok: bool,
+    pub waiting: bool,
     pub detail: String,
-    pub paused: bool,
 }
 
 /// 前端启动时拉取的双通道状态快照
@@ -93,85 +81,6 @@ fn now_millis() -> i64 {
         .unwrap_or(0)
 }
 
-/// FNV-1a 64 位哈希（P1-2：去重 key 用完整内容哈希，
-/// 替代旧"内容前 20 字符"——10s 内同前缀的不同长消息不再被误吞）
-fn fnv1a_hash(s: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9f8c_e484_2225;
-    for b in s.as_bytes() {
-        h ^= *b as u64;
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
-}
-
-/// 关注匹配（P1-9/P2-7）：仅针对**会话名**双向包含、大小写不敏感；
-/// 条目支持「主词|别名」写法（任一别名命中即算该条命中，返回整条目作去重 key）；
-/// 1 字符关注词不参与匹配（防大范围误报）。纯函数便于单测。
-fn match_watch(watchlist: &[String], chat_name: &str) -> Option<String> {
-    let name_lower = chat_name.to_lowercase();
-    if name_lower.is_empty() {
-        return None;
-    }
-    for entry in watchlist {
-        for word in entry.split('|') {
-            let w = word.trim();
-            if w.chars().count() < 2 {
-                continue;
-            }
-            let wl = w.to_lowercase();
-            if name_lower.contains(&wl) || wl.contains(&name_lower) {
-                return Some(entry.clone());
-            }
-        }
-    }
-    None
-}
-
-/// P2-7：记录关注词命中时间戳（近 24h 滑窗，仅内存不落盘，辅助调优关注词）
-fn record_watch_hit(hits: &Mutex<HashMap<String, Vec<i64>>>, entry: &str) {
-    hits.lock()
-        .unwrap()
-        .entry(entry.to_string())
-        .or_default()
-        .push(now_millis());
-}
-
-/// 把通知通道的"发送者：内容"全文拆成 (sender, text)（P3-9 后端结构化）。
-/// 规则：优先全角冒号；ASCII 冒号仅在不像 URL/时间时拆分
-/// （防 "https://…"、"20:01" 被误拆出假发送者）。
-fn split_sender(body: &str) -> (String, String) {
-    if let Some(i) = body.find('：') {
-        let sender = body[..i].trim();
-        if !sender.is_empty() && sender.chars().count() <= 30 {
-            return (
-                sender.to_string(),
-                body[i + '：'.len_utf8()..].trim().to_string(),
-            );
-        }
-        return (String::new(), body.to_string());
-    }
-    if let Some(i) = body.find(':') {
-        let sender = body[..i].trim();
-        let looks_url = body[i..].starts_with("://") || sender.contains('.');
-        let looks_time = !sender.is_empty() && sender.chars().all(|c| c.is_ascii_digit());
-        if !looks_url && !looks_time && sender.chars().count() <= 30 {
-            return (sender.to_string(), body[i + 1..].trim_start().to_string());
-        }
-    }
-    (String::new(), body.to_string())
-}
-
-/// 指数退避毫秒：第 n 次 → min(2^n * 1s, 30s)
-fn backoff_ms(attempt: u32) -> u64 {
-    (1000u64 << attempt.min(5)).min(30_000)
-}
-
-/// 去重双窗口（P1-10）：同通道短窗口防连报；跨通道长窗口压制"回声"。
-/// 实测场景：QQ 隐藏期间通知通道已弹过的消息，置前台后 UIA 用旧基线对比出
-/// "变化"再次上报，21s 后旧的单窗口（10s）已失效导致重复弹卡。
-const DEDUP_SAME_CHANNEL_MS: i64 = 10_000;
-const DEDUP_CROSS_CHANNEL_MS: i64 = 600_000;
-
 /// 按配置应用悬浮窗可见性
 fn apply_config_to_windows(app: &AppHandle, cfg: &AppConfig) {
     if let Some(w) = app.get_webview_window("overlay") {
@@ -183,18 +92,58 @@ fn apply_config_to_windows(app: &AppHandle, cfg: &AppConfig) {
     }
 }
 
-/// 持久化 + 应用 + 广播（托盘面板勾选态由前端监听 config:updated 自行刷新）
-fn sync_all(app: &AppHandle) {
-    let cfg = app.state::<SharedState>().config.read().unwrap().clone();
-    // 监听线程侧门阀：暂停或通知通道停用时丢弃新通知（P0-3/P2-11）。
-    // 所有改动配置的路径（命令/托盘）都经过本函数，门阀在此统一收敛。
-    if let Some(st) = app.try_state::<SharedState>() {
-        st.notify_gate
-            .store(cfg.paused || !cfg.notify_enabled, Ordering::Relaxed);
+/// 表单、托盘、热键和几何记忆共用同一写锁。先持久化再发布，避免旧快照覆盖新值，
+/// 也避免两个写入者同时使用 config.json.tmp。窗口调用和事件广播必须放在锁外。
+fn update_config(app: &AppHandle, edit: impl FnOnce(&mut AppConfig)) -> Result<(), String> {
+    let state = app.state::<SharedState>();
+    let (cfg, visibility_changed, shortcuts_changed, wake, broadcast) = {
+        let mut current = state.config.write().unwrap();
+        let mut next = current.clone();
+        edit(&mut next);
+        if *current == next {
+            return Ok(());
+        }
+        config::save(app, &next).map_err(|e| {
+            log::warn!("保存配置失败：{e}");
+            format!("无法保存配置，请检查配置目录的写入权限和磁盘空间。{e}")
+        })?;
+        let visibility = current.overlay_visible != next.overlay_visible;
+        let shortcuts = current.shortcut_toggle_overlay != next.shortcut_toggle_overlay
+            || current.shortcut_toggle_lock != next.shortcut_toggle_lock
+            || current.shortcut_toggle_pause != next.shortcut_toggle_pause;
+        let wake = current.paused != next.paused
+            || current.uia_enabled != next.uia_enabled
+            || current.poll_interval_ms != next.poll_interval_ms
+            || current.watchlist != next.watchlist;
+        if wake || current.notify_enabled != next.notify_enabled {
+            state
+                .notify_gate
+                .store(next.paused || !next.notify_enabled, Ordering::Relaxed);
+            state.inbox.lock().unwrap().configure(&next, now_millis());
+        }
+        // 几何变化不影响表单和卡片。避免后台线程把旧的非几何配置广播回前端。
+        let mut comparable = current.clone();
+        comparable.overlay_x = next.overlay_x;
+        comparable.overlay_y = next.overlay_y;
+        comparable.overlay_w = next.overlay_w;
+        comparable.overlay_h = next.overlay_h;
+        let broadcast = comparable != next;
+        *current = next.clone();
+        (next, visibility, shortcuts, wake, broadcast)
+    };
+    if wake {
+        let _ = state.uia_wake.try_send(());
     }
-    let _ = config::save(app, &cfg);
-    apply_config_to_windows(app, &cfg);
-    let _ = app.emit("config:updated", &cfg);
+    if visibility_changed {
+        apply_config_to_windows(app, &cfg);
+    }
+    if shortcuts_changed {
+        apply_shortcuts(app);
+    }
+    if broadcast {
+        let _ = app.emit("config:updated", &cfg);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -211,70 +160,20 @@ fn get_status(state: tauri::State<SharedState>) -> StatusSnapshot {
     }
 }
 
-/// 启动警告（配置损坏备份等）；取走即清空，避免重复打扰
+/// React 严格模式可能重复拉取，窗口内的「知道了」只影响当前界面。
 #[tauri::command]
 fn get_startup_warnings(state: tauri::State<SharedState>) -> Vec<String> {
-    std::mem::take(&mut *state.startup_warnings.lock().unwrap())
+    state.startup_warnings.clone()
 }
 
 #[tauri::command]
-fn save_config(
-    state: tauri::State<SharedState>,
-    app: AppHandle,
-    config: AppConfig,
-) -> Result<(), String> {
-    let old = state.config.read().unwrap().clone();
-    let shortcuts_changed = old.shortcut_toggle_overlay != config.shortcut_toggle_overlay
-        || old.shortcut_toggle_lock != config.shortcut_toggle_lock
-        || old.shortcut_toggle_pause != config.shortcut_toggle_pause;
-    *state.config.write().unwrap() = config;
-    // 走统一同步路径：持久化 + 应用窗口 + 门阀 + 广播 + 同步托盘勾选态
-    sync_all(&app);
-    if shortcuts_changed {
-        apply_shortcuts(&app);
-    }
-    Ok(())
-}
-
-/// 暂停/恢复监听（设置页与托盘共用实现，热键也走这里）。
-/// 同时更新两个通道的状态缓存与事件，UI 两行立即反映。
-fn apply_paused(app: &AppHandle, paused: bool) -> Result<(), String> {
-    {
-        let state = app.state::<SharedState>();
-        {
-            let mut cfg = state.config.write().unwrap();
-            cfg.paused = paused;
-        }
-        let detail = if paused {
-            "已暂停监听"
-        } else {
-            "已恢复，正在监听"
-        };
-        for (channel, cache) in [
-            (Channel::Uia, &state.status_uia),
-            (Channel::Notify, &state.status_notify),
-        ] {
-            let s = StatusEvent {
-                channel,
-                ok: true,
-                detail: detail.into(),
-                paused,
-            };
-            *cache.lock().unwrap() = Some(s.clone());
-            let event = match channel {
-                Channel::Uia => "qq:status",
-                Channel::Notify => "qq:notify-status",
-            };
-            let _ = app.emit(event, &s);
-        }
-    }
-    sync_all(app);
-    Ok(())
+fn save_config(app: AppHandle, patch: config::SettingsPatch) -> Result<(), String> {
+    update_config(&app, |cfg| cfg.apply(patch))
 }
 
 #[tauri::command]
 fn set_paused(app: AppHandle, paused: bool) -> Result<(), String> {
-    apply_paused(&app, paused)
+    update_config(&app, |cfg| cfg.paused = paused)
 }
 
 /// 手动扫描当前 QQ 会话列表。
@@ -299,32 +198,36 @@ async fn dump_qq_tree(max_depth: usize, max_children: usize) -> Result<String, S
 /// 锁定时顺带把当前窗口几何写入配置（位置/大小记忆；日常拖动由 flush 线程防抖保存）。
 /// focus=false 供全局热键路径：游戏内解锁不抢焦点（P0-5），用户点击悬浮窗时自然获得交互。
 fn apply_interactive(app: &AppHandle, interactive: bool, focus: bool) -> Result<(), String> {
-    let state = app.state::<SharedState>();
-    let Some(w) = app.get_webview_window("overlay") else {
-        return Ok(());
+    let w = app.get_webview_window("overlay").ok_or("悬浮窗不可用")?;
+    let geometry = if interactive {
+        None
+    } else {
+        w.outer_position().ok().zip(w.outer_size().ok())
     };
-    if !interactive {
-        // 锁定前记住当前位置与大小
-        if let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) {
-            let mut cfg = state.config.write().unwrap();
+    let previous = app
+        .state::<SharedState>()
+        .config
+        .read()
+        .unwrap()
+        .overlay_locked;
+    w.set_ignore_cursor_events(!interactive)
+        .map_err(|e| e.to_string())?;
+    let result = update_config(app, |cfg| {
+        if let Some((pos, size)) = geometry {
             cfg.overlay_x = Some(pos.x);
             cfg.overlay_y = Some(pos.y);
             cfg.overlay_w = Some(size.width);
             cfg.overlay_h = Some(size.height);
         }
-    }
-    {
-        let mut cfg = state.config.write().unwrap();
         cfg.overlay_locked = !interactive;
+    });
+    if let Err(e) = result {
+        let _ = w.set_ignore_cursor_events(previous);
+        return Err(e);
     }
-    w.set_ignore_cursor_events(!interactive)
-        .map_err(|e| e.to_string())?;
     if interactive && focus {
         let _ = w.set_focus();
     }
-    let cfg = state.config.read().unwrap().clone();
-    let _ = config::save(app, &cfg);
-    let _ = app.emit("config:updated", &cfg);
     Ok(())
 }
 
@@ -339,14 +242,13 @@ fn set_overlay_interactive(
 
 /// 清除记忆的悬浮窗几何并移回主屏（设置页「重置悬浮窗位置」按钮，P1-8）
 #[tauri::command]
-fn reset_overlay_geometry(state: tauri::State<SharedState>, app: AppHandle) -> Result<(), String> {
-    {
-        let mut cfg = state.config.write().unwrap();
+fn reset_overlay_geometry(app: AppHandle) -> Result<(), String> {
+    update_config(&app, |cfg| {
         cfg.overlay_x = None;
         cfg.overlay_y = None;
         cfg.overlay_w = None;
         cfg.overlay_h = None;
-    }
+    })?;
     if let Some(w) = app.get_webview_window("overlay") {
         if let Ok(Some(m)) = w.primary_monitor() {
             let (mp, ms) = (m.position(), m.size());
@@ -356,9 +258,6 @@ fn reset_overlay_geometry(state: tauri::State<SharedState>, app: AppHandle) -> R
             let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
         }
     }
-    let cfg = state.config.read().unwrap().clone();
-    config::save(&app, &cfg)?;
-    let _ = app.emit("config:updated", &cfg);
     Ok(())
 }
 
@@ -392,157 +291,102 @@ fn get_shortcut_error(state: tauri::State<SharedState>) -> Option<String> {
 /// P2-7：近 24h 关注词命中计数（辅助判断关注词是否过宽/过窄；仅内存不落盘）
 #[tauri::command]
 fn get_watch_hits(state: tauri::State<SharedState>) -> Vec<(String, u32)> {
-    let cutoff = now_millis() - 24 * 3600 * 1000;
-    let mut map = state.watch_hits.lock().unwrap();
-    let mut out: Vec<(String, u32)> = map
-        .iter_mut()
-        .map(|(k, v)| {
-            v.retain(|t| *t >= cutoff);
-            (k.clone(), v.len() as u32)
-        })
-        .filter(|(_, c)| *c > 0)
-        .collect();
-    map.retain(|_, v| !v.is_empty());
-    out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    out
+    state.inbox.lock().unwrap().hits(now_millis())
 }
 
-/// P2-10：一键导出诊断信息（版本/配置摘要/通道状态/快捷键错误/QQ 树摘要/日志尾部）。
-/// 用户手动触发并明示导出路径（NFR-1 白名单第三类）；release 日志本就不含消息正文。
-/// 时间戳由前端生成传入（避免后端引日期库），仅保留文件名安全字符。
+/// 默认诊断只输出明确允许分享的状态和计数，避免把旧版调试日志、原始 UI 树
+/// 或第三方错误文本中的会话名、消息正文、桌面窗口标题一起写进文件。
+fn diagnostics_summary(cfg: &AppConfig, status: &StatusSnapshot, shortcut_error: bool) -> String {
+    fn health(enabled: bool, paused: bool, status: &Option<StatusEvent>) -> &'static str {
+        match (enabled, paused, status) {
+            (false, _, _) => "已停用",
+            (_, true, _) => "已暂停",
+            (_, _, None) => "初始化中",
+            (_, _, Some(s)) if s.waiting => "等待 QQ",
+            (_, _, Some(s)) if s.ok => "正常",
+            _ => "异常",
+        }
+    }
+    format!(
+        "版本 v{}\n系统 {}\n关注词数 {}\n轮询间隔 {} ms\n最多显示 {} 条\n自动过期 {} 秒\n\
+         悬浮窗锁定 {}\n性能模式 {}\n通知通道 {}\n会话列表通道 {}\n快捷键注册异常 {}\n",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        cfg.watchlist.len(),
+        cfg.poll_interval_ms,
+        cfg.max_messages,
+        cfg.auto_hide_seconds,
+        cfg.overlay_locked,
+        cfg.performance_mode,
+        health(cfg.notify_enabled, cfg.paused, &status.notify),
+        health(cfg.uia_enabled, cfg.paused, &status.uia),
+        shortcut_error
+    )
+}
+
 #[tauri::command]
-async fn export_diagnostics(app: AppHandle, stamp: String) -> Result<String, String> {
-    // 先在锁作用域内取齐状态快照（锁不得跨 await），再去做慢的 UIA 树遍历
-    let mut s;
-    {
-        let state = app.state::<SharedState>();
-        let cfg = state.config.read().unwrap().clone();
-        let pkg = app.package_info();
-
-        let mut head = String::new();
-        head.push_str("QWatcher 诊断信息\n");
-        head.push_str(&format!("生成时间: {stamp}\n"));
-        head.push_str(&format!("版本: v{}\n", pkg.version));
-        head.push_str(&format!("系统: {}\n\n", std::env::consts::OS));
-
-        head.push_str("== 配置摘要 ==\n");
-        head.push_str(&format!(
-            "关注词数: {}；轮询间隔: {}ms；最多显示: {} 条\n",
-            cfg.watchlist.len(),
-            cfg.poll_interval_ms,
-            cfg.max_messages
-        ));
-        head.push_str(&format!(
-            "通知通道启用: {}；UIA 通道启用: {}；暂停中: {}；悬浮窗锁定: {}；性能模式: {}；自动过期: {}s\n\n",
-            cfg.notify_enabled, cfg.uia_enabled, cfg.paused, cfg.overlay_locked, cfg.performance_mode, cfg.auto_hide_seconds
-        ));
-
-        head.push_str("== 通道状态 ==\n");
-        if let Some(st) = state.status_uia.lock().unwrap().as_ref() {
-            head.push_str(&format!("UIA: ok={} {}\n", st.ok, st.detail));
-        }
-        if let Some(st) = state.status_notify.lock().unwrap().as_ref() {
-            head.push_str(&format!("通知: ok={} {}\n", st.ok, st.detail));
-        }
-        if let Some(err) = state.shortcut_error.lock().unwrap().as_ref() {
-            head.push_str(&format!("快捷键注册异常: {err}\n"));
-        }
-        s = head;
-    }
-
-    let safe_stamp: String = stamp
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '-'
-            }
-        })
-        .collect();
-
-    // QQ 窗口树摘要（COM 遍历较慢，放阻塞线程池；QQ 未运行时其余诊断内容不受影响）
-    match tauri::async_runtime::spawn_blocking(|| uia::dump_tree(10, 20)).await {
-        Ok(Ok(tree)) => {
-            s.push_str("\n== QQ 窗口树摘要 ==\n");
-            s.push_str(&tree);
-            s.push('\n');
-        }
-        _ => s.push_str("\n== QQ 窗口树摘要 ==\n读取失败（QQ 未运行或窗口不可见）\n"),
-    }
-
-    // 日志尾部（release 仅健康/错误诊断信息）
-    if let Ok(log_dir) = app.path().app_log_dir() {
-        let log_path = log_dir.join("qwatcher.log");
-        if let Ok(bytes) = std::fs::read(&log_path) {
-            const TAIL: usize = 16 * 1024;
-            let start = bytes.len().saturating_sub(TAIL);
-            let mut tail = &bytes[start..];
-            // 截到 UTF-8 边界
-            while !tail.is_empty() && std::str::from_utf8(tail).is_err() {
-                tail = &tail[1..];
-            }
-            s.push_str("\n== 日志尾部（最后 16KB）==\n");
-            s.push_str(&String::from_utf8_lossy(tail));
+async fn export_diagnostics(app: AppHandle) -> Result<String, String> {
+    let state = app.state::<SharedState>();
+    let cfg = state.config.read().unwrap().clone();
+    let status = get_status(state.clone());
+    let stamp = now_millis();
+    let summary = diagnostics_summary(
+        &cfg,
+        &status,
+        state.shortcut_error.lock().unwrap().is_some(),
+    );
+    let mut s = format!("QWatcher 诊断信息\n生成时间（Unix 毫秒）{stamp}\n{summary}");
+    if cfg.uia_enabled && !cfg.paused {
+        match tauri::async_runtime::spawn_blocking(uia::pane_summary).await {
+            Ok(Ok(n)) => s.push_str(&format!("QQ 会话列表节点数 {n}\n")),
+            _ => s.push_str("未定位到 QQ 会话列表\n"),
         }
     }
-
     let dir = config::data_dir(&app)?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let out = dir.join(format!("diagnostics-{safe_stamp}.txt"));
-    std::fs::write(&out, &s).map_err(|e| format!("写入失败: {e}"))?;
-
+    let out = dir.join(format!("diagnostics-{stamp}.txt"));
+    std::fs::write(&out, s).map_err(|e| format!("写入失败: {e}"))?;
     use tauri_plugin_opener::OpenerExt;
     let _ = app.opener().reveal_item_in_dir(&out);
     Ok(out.display().to_string())
 }
 
-/// 唤起主窗口（overlay 首次引导的「打开设置」按钮用，P2-9）
+/// 关闭到托盘和最小化是两种状态。恢复主窗口后，按入口决定是否跳转。
 #[tauri::command]
-fn show_main_window(app: AppHandle) {
-    if let Some(w) = app.get_webview_window("main") {
-        let _ = w.show();
-        let _ = w.set_focus();
+fn show_main_window(app: AppHandle, page: Option<String>) -> Result<(), String> {
+    let w = app.get_webview_window("main").ok_or("找不到主窗口")?;
+    w.show().map_err(|err| err.to_string())?;
+    if w.is_minimized().unwrap_or(false) {
+        w.unminimize().map_err(|err| err.to_string())?;
     }
+    w.set_focus().map_err(|err| err.to_string())?;
+    if let Some(page) = page {
+        app.emit_to("main", "nav:page", page)
+            .map_err(|err| err.to_string())?;
+    }
+    Ok(())
 }
 
 /// 托盘面板动作入口（前端 TrayMenu 点击后 invoke；替代 v2.8 移除的原生菜单 on_menu_event）。
-/// 除 quit 外统一收起面板；toggle 后重推 tray:state 让下次打开即时正确。
+/// 除 quit 外统一收起面板，下次打开时推送最新状态。
 #[tauri::command]
 fn tray_action(app: AppHandle, action: String) -> Result<(), String> {
     match action.as_str() {
         "toggle-overlay" | "toggle-pause" => {
-            {
-                let state = app.state::<SharedState>();
-                let mut cfg = state.config.write().unwrap();
+            update_config(&app, |cfg| {
                 if action == "toggle-overlay" {
                     cfg.overlay_visible = !cfg.overlay_visible;
                 } else {
                     cfg.paused = !cfg.paused;
                 }
-            }
-            sync_all(&app);
-            let cfg = app.state::<SharedState>().config.read().unwrap().clone();
-            let _ = app.emit_to(
-                "tray-menu",
-                "tray:state",
-                TrayState {
-                    visible: cfg.overlay_visible,
-                    paused: cfg.paused,
-                },
-            );
+            })?;
         }
         "clear" => {
             // P2-8：一键清空悬浮窗卡片（overlay 窗口监听 qq:clear）
             let _ = app.emit("qq:clear", ());
         }
-        "open-settings" | "open-diagnostics" => {
-            show_main_window(app.clone());
-            if action == "open-diagnostics" {
-                // 设置页监听后直达「诊断与调试」页
-                let _ = app.emit_to("main", "nav:page", "diagnostics");
-            }
-        }
+        "open-settings" => show_main_window(app.clone(), None)?,
+        "open-diagnostics" => show_main_window(app.clone(), Some("diagnostics".into()))?,
         "dismiss" => {}
         "quit" => app.exit(0),
         _ => return Err(format!("未知托盘动作: {action}")),
@@ -551,60 +395,6 @@ fn tray_action(app: AppHandle, action: String) -> Result<(), String> {
         let _ = w.hide();
     }
     Ok(())
-}
-
-/// 更新指定通道的状态（变化才 emit，并写入缓存供前端启动时拉取）
-fn update_status(
-    app: &AppHandle,
-    cache: &Arc<Mutex<Option<StatusEvent>>>,
-    last: &mut Option<StatusEvent>,
-    s: StatusEvent,
-) {
-    let changed = last.as_ref() != Some(&s);
-    *last = Some(s.clone());
-    *cache.lock().unwrap() = Some(s.clone());
-    if changed {
-        let _ = match s.channel {
-            Channel::Uia => app.emit("qq:status", &s),
-            Channel::Notify => app.emit("qq:notify-status", &s),
-        };
-    }
-}
-
-/// 构造通知通道状态上报闭包：缓存 + 去重 emit + 落盘日志（P0-2/P3-3）。
-/// 日志只含通道健康信息，不含消息正文（NFR-1）。
-fn make_notify_reporter(
-    app: &AppHandle,
-    config: Arc<RwLock<AppConfig>>,
-    cache: Arc<Mutex<Option<StatusEvent>>>,
-) -> notify_listener::StatusReporter {
-    let app = app.clone();
-    let last: Arc<Mutex<Option<StatusEvent>>> = Arc::new(Mutex::new(None));
-    Arc::new(move |ok, detail| {
-        let paused = config.read().unwrap().paused;
-        let s = StatusEvent {
-            channel: Channel::Notify,
-            ok,
-            detail,
-            paused,
-        };
-        {
-            let mut l = last.lock().unwrap();
-            let changed = l.as_ref() != Some(&s);
-            *l = Some(s.clone());
-            if !changed {
-                *cache.lock().unwrap() = Some(s);
-                return;
-            }
-        }
-        if ok {
-            log::info!("[notify] {}", s.detail);
-        } else {
-            log::warn!("[notify] {}", s.detail);
-        }
-        *cache.lock().unwrap() = Some(s.clone());
-        let _ = app.emit("qq:notify-status", &s);
-    })
 }
 
 /// 按当前配置注册全局热键（启动时与配置变化后调用，P2-1）。
@@ -699,15 +489,8 @@ fn handle_hotkey(app: &AppHandle, shortcut: &HotkeyCombo, event: ShortcutEvent) 
         .iter()
         .find(|(k, _)| k == shortcut)
         .map(|(_, a)| *a);
-    match hit {
-        Some(HotkeyAction::ToggleOverlay) => {
-            app.state::<SharedState>()
-                .config
-                .write()
-                .unwrap()
-                .overlay_visible ^= true;
-            sync_all(app);
-        }
+    let result = match hit {
+        Some(HotkeyAction::ToggleOverlay) => update_config(app, |cfg| cfg.overlay_visible ^= true),
         Some(HotkeyAction::ToggleLock) => {
             let locked = app
                 .state::<SharedState>()
@@ -715,462 +498,63 @@ fn handle_hotkey(app: &AppHandle, shortcut: &HotkeyCombo, event: ShortcutEvent) 
                 .read()
                 .unwrap()
                 .overlay_locked;
-            let _ = apply_interactive(app, locked, false);
+            apply_interactive(app, locked, false)
         }
-        Some(HotkeyAction::TogglePause) => {
-            let paused = app.state::<SharedState>().config.read().unwrap().paused;
-            let _ = apply_paused(app, !paused);
-        }
-        None => {}
-    }
-}
-
-/// P1-1：QQ 未运行时的有效轮询间隔 = 基础间隔 × 2^n，封顶 10s
-fn backoff_poll(base_ms: u64, streak: u32) -> u64 {
-    base_ms
-        .max(500)
-        .saturating_mul(1u64 << streak.min(4))
-        .min(10_000)
-}
-
-/// P1-1 进程预筛：QQNT 主进程名为 QQ.exe。Toolhelp 快照枚举微秒级开销，
-/// QQ 未运行时跳过 UIA 读取，省掉昂贵的 COM 无障碍树遍历。
-fn qq_running() -> bool {
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
-    use windows::Win32::System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
-        TH32CS_SNAPPROCESS,
+        Some(HotkeyAction::TogglePause) => update_config(app, |cfg| cfg.paused ^= true),
+        None => return,
     };
-    // SAFETY: Toolhelp 快照枚举，句柄用完即关；仅读进程名
-    unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return true; // 枚举失败按"在运行"处理：宁可照常轮询也不错误降频
-        };
-        let mut found = false;
-        let mut entry = PROCESSENTRY32W {
-            dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
-            ..Default::default()
-        };
-        if Process32FirstW(snap, &mut entry).is_ok() {
-            loop {
-                let name = String::from_utf16_lossy(&entry.szExeFile);
-                if name
-                    .split('\0')
-                    .next()
-                    .unwrap_or_default()
-                    .eq_ignore_ascii_case("qq.exe")
-                {
-                    found = true;
-                    break;
-                }
-                if Process32NextW(snap, &mut entry).is_err() {
-                    break;
-                }
-            }
-        }
-        let _ = CloseHandle(HANDLE(snap.0));
-        found
+    if let Err(error) = result {
+        let _ = app.emit_to("main", "config:error", error);
     }
 }
 
-/// 悬浮窗几何防抖落盘线程（P1-8）：
-/// Moved/Resized 事件只打脏标记，本线程每 300ms 检查、静止 ≥800ms 才写盘——
-/// 拖完不锁定直接退出也不丢位置。
-fn geometry_flush_loop(
-    app: AppHandle,
-    config: Arc<RwLock<AppConfig>>,
-    dirty: Arc<Mutex<Option<Instant>>>,
-) {
-    loop {
-        thread::sleep(Duration::from_millis(300));
-        let Some(t) = *dirty.lock().unwrap() else {
-            continue;
-        };
-        if t.elapsed() < Duration::from_millis(800) {
-            continue;
-        }
-        *dirty.lock().unwrap() = None;
+/// 拖动结束 800ms 后才读一次窗口位置。静止期间线程阻塞等待，不再每 300ms 唤醒。
+fn geometry_flush_loop(app: AppHandle, dirty: Receiver<()>) {
+    while dirty.recv().is_ok() {
+        while dirty.recv_timeout(Duration::from_millis(800)).is_ok() {}
         let Some(w) = app.get_webview_window("overlay") else {
             continue;
         };
         let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) else {
             continue;
         };
-        {
-            let mut cfg = config.write().unwrap();
+        if let Err(error) = update_config(&app, |cfg| {
             cfg.overlay_x = Some(pos.x);
             cfg.overlay_y = Some(pos.y);
             cfg.overlay_w = Some(size.width);
             cfg.overlay_h = Some(size.height);
+        }) {
+            let _ = app.emit_to("main", "config:error", error);
         }
-        let cfg = config.read().unwrap().clone();
-        let _ = config::save(&app, &cfg);
     }
 }
 
-/// 把悬浮窗位置 clamp 到虚拟桌面内，左上角至少留出 MARGIN 可见像素，
-/// 防止"拔掉副屏 + 锁定穿透"后窗口不可达（P1-8）。
+/// 逐屏寻找最近的可见左上角。整个桌面的包围矩形可能包含 L 形布局里的空白区。
 fn clamp_to_virtual_desktop(x: i32, y: i32, monitors: &[(i32, i32, u32, u32)]) -> (i32, i32) {
-    const MARGIN: i32 = 120;
-    if monitors.is_empty() {
-        return (x, y);
-    }
-    let min_x = monitors.iter().map(|m| m.0).min().unwrap_or(0);
-    let min_y = monitors.iter().map(|m| m.1).min().unwrap_or(0);
-    let max_x = monitors
+    const MARGIN: u32 = 120;
+    monitors
         .iter()
-        .map(|m| m.0.saturating_add(m.2 as i32))
-        .max()
-        .unwrap_or(0);
-    let max_y = monitors
-        .iter()
-        .map(|m| m.1.saturating_add(m.3 as i32))
-        .max()
-        .unwrap_or(0);
-    (
-        x.clamp(min_x, (max_x - MARGIN).max(min_x)),
-        y.clamp(min_y, (max_y - MARGIN).max(min_y)),
-    )
+        .map(|&(left, top, width, height)| {
+            let right = left.saturating_add_unsigned(width.saturating_sub(MARGIN));
+            let bottom = top.saturating_add_unsigned(height.saturating_sub(MARGIN));
+            (x.clamp(left, right), y.clamp(top, bottom))
+        })
+        .min_by_key(|&(px, py)| {
+            i128::from(x.abs_diff(px)).pow(2) + i128::from(y.abs_diff(py)).pow(2)
+        })
+        .unwrap_or((x, y))
 }
 
-/// 后台轮询线程：双通道调度 -> 白名单过滤 -> 内容去重 -> 推送新消息。
-/// - UIA 惰性初始化：COM 创建失败按指数退避重试并上报，绝不永久退出（P0-4/NFR-2）；
-/// - 无论关注列表是否为空都执行读取，保证状态及时上报。
-fn poll_loop(
-    app: AppHandle,
-    config: Arc<RwLock<AppConfig>>,
-    status_uia: Arc<Mutex<Option<StatusEvent>>>,
-    status_notify: Arc<Mutex<Option<StatusEvent>>>,
-    notify_gate: Arc<AtomicBool>,
-) {
-    // diff 基线：会话名 -> (发送者, 预览, 未读数)。
-    // P1-4：不再使用含时间文本的 raw_name，跨天重渲染不会误报；
-    // 读取失败时不清空：QQ 最小化期间保留快照，恢复后仍能对比补报。
-    let mut last: HashMap<String, (String, String, u32)> = HashMap::new();
-    let mut last_status: Option<StatusEvent> = None;
-    let mut reader = uia::ConversationReader::new();
-    let mut uia: Option<UIAutomation> = None;
-    let mut uia_attempts: u32 = 0;
-    let mut next_init_at = Instant::now();
-    // P1-1：QQ 连续缺席轮数（指数降频）；P2-11：UIA 停用只上报一次
-    let mut qq_miss_streak: u32 = 0;
-    let mut uia_disabled_reported = false;
-
-    // 通道1（主力）：UserNotificationListener（STA 线程，官方 API，实时读通知中心）。
-    // 通过 channel 把新通知发到本循环，统一去重后 emit。
-    // notify_gate = 暂停 || 通知通道停用（P0-3/P2-11），由 sync_all 统一维护。
-    let (notify_tx, notify_rx) = std::sync::mpsc::channel::<notify_listener::NotifyItem>();
-    let report = make_notify_reporter(&app, config.clone(), status_notify.clone());
-    notify_listener::spawn(notify_tx, 800, notify_gate, report);
-
-    // 内容去重："{关注词}|{核心内容哈希}" -> (上次上报时间, 通道)。
-    // 同通道短窗口防连报；跨通道长窗口压制回声（P1-10：QQ 置前台时 UIA 补报
-    // 数分钟前通知通道已弹过的内容，10s 短窗挡不住）。
-    let mut last_emit_at: HashMap<String, (i64, Channel)> = HashMap::new();
-    // 暂停边沿检测：恢复瞬间清空通道内残留（标志传播间隙漏入的旧通知）
-    let mut was_paused = true;
-    // 调试日志去重（仅内容变化时打印，避免每秒刷屏）
-    #[cfg(debug_assertions)]
-    let mut last_dbg: Option<String> = None;
-    // P1-5：去重表每小时清理一次，长期运行不无界增长
-    let mut last_dedup_gc = Instant::now();
-
-    loop {
-        let cfg = config.read().unwrap().clone();
-
-        if last_dedup_gc.elapsed() >= Duration::from_secs(3600) {
-            last_dedup_gc = Instant::now();
-            let now = now_millis();
-            // 保留跨通道长窗内的条目即可（更旧的已不可能再命中）
-            last_emit_at.retain(|_, (t, _)| now - *t < DEDUP_CROSS_CHANNEL_MS * 2);
-        }
-
-        // P1-1 进程预筛：QQ 未运行时指数拉长本轮睡眠（封顶 10s），
-        // 省掉无谓的 COM 无障碍树遍历；通知通道照常工作（系统级 API，开销可忽略）
-        let mut interval = cfg.poll_interval_ms.max(500);
-        let qq_up = qq_running();
-        if cfg.uia_enabled {
-            if qq_up {
-                qq_miss_streak = 0;
-            } else {
-                qq_miss_streak += 1;
-                interval = backoff_poll(interval, qq_miss_streak);
-                if qq_miss_streak == 1 {
-                    update_status(
-                        &app,
-                        &status_uia,
-                        &mut last_status,
-                        StatusEvent {
-                            channel: Channel::Uia,
-                            ok: true,
-                            detail: "未检测到 QQ 进程，已自动降低轮询频率；QQ 启动后立即恢复"
-                                .into(),
-                            paused: false,
-                        },
-                    );
-                }
-            }
-        }
-        thread::sleep(Duration::from_millis(interval));
-
-        if cfg.paused {
-            last.clear();
-            update_status(
-                &app,
-                &status_uia,
-                &mut last_status,
-                StatusEvent {
-                    channel: Channel::Uia,
-                    ok: true,
-                    detail: "已暂停监听".into(),
-                    paused: true,
-                },
-            );
-            was_paused = true;
-            continue;
-        }
-        if was_paused {
-            while notify_rx.try_recv().is_ok() {}
-            was_paused = false;
-        }
-
-        // ---- 通道1（主力）：UserNotificationListener 新通知（全文，实时）----
-        while let Ok(n) = notify_rx.try_recv() {
-            let Some(w) = match_watch(&cfg.watchlist, &n.chat) else {
-                continue;
-            };
-            record_watch_hit(&app.state::<SharedState>().watch_hits, &w);
-            let (sender, text) = split_sender(&n.body);
-            let key_src = if sender.is_empty() {
-                text.clone()
-            } else {
-                format!("{sender}：{text}")
-            };
-            let key = format!("{w}|{:016x}", fnv1a_hash(&key_src));
-            if take_emit_slot(&mut last_emit_at, &key, Channel::Notify) {
-                // 消息正文仅 debug 构建记录（NFR-1）
-                #[cfg(debug_assertions)]
-                log::debug!("[notify] 新通知: {} | {}", n.chat, n.body);
-                let _ = app.emit(
-                    "qq:new-message",
-                    MessageEvent {
-                        chat: n.chat.clone(),
-                        sender,
-                        text,
-                        at: now_millis(),
-                    },
-                );
-            }
-        }
-
-        // ---- P2-11 通道开关：UIA 停用时跳过读取与初始化 ----
-        if !cfg.uia_enabled {
-            if !uia_disabled_reported {
-                uia_disabled_reported = true;
-                update_status(
-                    &app,
-                    &status_uia,
-                    &mut last_status,
-                    StatusEvent {
-                        channel: Channel::Uia,
-                        ok: true,
-                        detail: "UIA 通道已在设置中停用".into(),
-                        paused: false,
-                    },
-                );
-            }
-            // 停用期间清空基线：重新启用后从零对比，不会拿停用期间的旧快照补报
-            last.clear();
-            continue;
-        }
-        uia_disabled_reported = false;
-        // P1-1：QQ 未运行——降频睡眠已在循环头部处理，本轮直接跳过昂贵的树遍历
-        if !qq_up {
-            continue;
-        }
-
-        // ---- UIA 惰性初始化（P0-4：失败退避重试，期间通知通道照常工作）----
-        if uia.is_none() && Instant::now() >= next_init_at {
-            match UIAutomation::new() {
-                Ok(u) => {
-                    log::info!("[uia] 初始化成功");
-                    // 旧实例的元素指针已作废，pane 缓存一并重置
-                    reader = uia::ConversationReader::new();
-                    uia = Some(u);
-                    uia_attempts = 0;
-                }
-                Err(e) => {
-                    uia_attempts += 1;
-                    next_init_at = Instant::now() + Duration::from_millis(backoff_ms(uia_attempts));
-                    update_status(
-                        &app,
-                        &status_uia,
-                        &mut last_status,
-                        StatusEvent {
-                            channel: Channel::Uia,
-                            ok: false,
-                            detail: format!("UIA 初始化失败，重试中（第 {uia_attempts} 次）：{e}"),
-                            paused: false,
-                        },
-                    );
-                    continue;
-                }
-            }
-        }
-        let Some(uia_ref) = uia.as_ref() else {
-            continue;
-        };
-
-        // ---- 通道2：UIA 会话列表（前台；覆盖"当前打开的会话"——它们不产生系统通知）----
-        match reader.read(uia_ref) {
-            Ok(items) => {
-                // 调试日志：验证 QQ 后台/最小化时会话列表数据是否仍在更新（仅变化时打印）
-                #[cfg(debug_assertions)]
-                {
-                    let summary: Vec<String> = items
-                        .iter()
-                        .take(4)
-                        .map(|i| {
-                            format!(
-                                "{}[{}]{}",
-                                i.chat_name,
-                                i.unread.map(|n| n.to_string()).unwrap_or_default(),
-                                i.preview
-                            )
-                        })
-                        .collect();
-                    let s = format!("{:?}", summary);
-                    if last_dbg.as_deref() != Some(&s) {
-                        log::debug!("[poll] ok {}条: {}", items.len(), s);
-                        last_dbg = Some(s);
-                    }
-                }
-                let detail = if cfg.watchlist.is_empty() {
-                    "已连接 QQ（关注列表为空）".to_string()
-                } else {
-                    "已连接 QQ，正在监听".to_string()
-                };
-                update_status(
-                    &app,
-                    &status_uia,
-                    &mut last_status,
-                    StatusEvent {
-                        channel: Channel::Uia,
-                        ok: true,
-                        detail,
-                        paused: false,
-                    },
-                );
-
-                if cfg.watchlist.is_empty() {
-                    last.clear();
-                    continue;
-                }
-
-                let mut cur: HashMap<String, (String, String, u32)> = HashMap::new();
-                for it in items {
-                    // P1-9：只匹配会话名；不再兜底匹配含消息预览的 raw_name
-                    let Some(w) = match_watch(&cfg.watchlist, &it.chat_name) else {
-                        continue;
-                    };
-                    record_watch_hit(&app.state::<SharedState>().watch_hits, &w);
-                    let unread_now = it.unread.unwrap_or(0);
-                    cur.insert(
-                        it.chat_name.clone(),
-                        (it.sender.clone(), it.preview.clone(), unread_now),
-                    );
-                    if let Some((prev_sender, prev_preview, prev_unread)) = last.get(&it.chat_name)
-                    {
-                        // 变化判定（P1-4）：预览/发送者变化，或未读数增长；
-                        // 时间文本已不在基准内，跨天重渲染不误报
-                        let changed = *prev_sender != it.sender
-                            || *prev_preview != it.preview
-                            || unread_now > *prev_unread;
-                        if changed {
-                            // 去重 key 用核心内容（P1-10：不含"另有 N 条未展示"注记，
-                            // 保证与通知通道同一消息算出同一个 key，跨通道长窗才能命中）
-                            let key_src = if it.sender.is_empty() {
-                                it.preview.clone()
-                            } else {
-                                format!("{}：{}", it.sender, it.preview)
-                            };
-                            let key = format!("{w}|{:016x}", fnv1a_hash(&key_src));
-                            if take_emit_slot(&mut last_emit_at, &key, Channel::Uia) {
-                                let mut text = it.preview.clone();
-                                // 会话列表预览只含最后一条：未读增量>1 时标注漏掉的条数
-                                let missed = unread_now.saturating_sub(*prev_unread + 1);
-                                if missed > 0 {
-                                    text.push_str(&format!("（另有 {missed} 条未展示）"));
-                                }
-                                let _ = app.emit(
-                                    "qq:new-message",
-                                    MessageEvent {
-                                        chat: it.chat_name.clone(),
-                                        sender: it.sender.clone(),
-                                        text,
-                                        at: now_millis(),
-                                    },
-                                );
-                            }
-                        }
-                    }
-                }
-                last = cur;
-            }
-            Err(e) => {
-                // 调试日志：错误文本变化时才打印（避免后台期间每秒刷屏）
-                #[cfg(debug_assertions)]
-                {
-                    if last_dbg.as_deref() != Some(e.as_str()) {
-                        log::debug!("[poll] err: {e}");
-                        last_dbg = Some(e.clone());
-                    }
-                }
-                // 不清空基线：QQ 最小化/窗口不可见时 UIA 可能读不到，
-                // 保留上轮快照，恢复后可对比出期间的变化
-                update_status(
-                    &app,
-                    &status_uia,
-                    &mut last_status,
-                    StatusEvent {
-                        channel: Channel::Uia,
-                        ok: false,
-                        detail: format!("{e}（QQ 窗口不可见时暂停读取，恢复后自动继续）"),
-                        paused: false,
-                    },
-                );
-            }
-        }
-    }
-}
-
-/// 内容去重：同一 key 在窗口内只允许一次上报。
-/// 双窗口：同通道按短窗口（连发相同内容 10s 后仍可正常上报）；
-/// 跨通道按长窗口（P1-10：压制另一通道数分钟后的回声/补报）。
-fn take_emit_slot(map: &mut HashMap<String, (i64, Channel)>, key: &str, channel: Channel) -> bool {
-    let now = now_millis();
-    if let Some((t, ch)) = map.get(key) {
-        let window = if *ch == channel {
-            DEDUP_SAME_CHANNEL_MS
-        } else {
-            DEDUP_CROSS_CHANNEL_MS
-        };
-        if now - *t < window {
-            return false;
-        }
-    }
-    map.insert(key.to_string(), (now, channel));
-    true
-}
-
-/// 托盘面板逻辑尺寸 = 设计稿 232×356 的 80%（前端 .tray-menu 按 232×356 布局再 scale(0.8)）
+/// 托盘面板的逻辑尺寸。前端按窗口实宽布局，定位时再计算系统缩放。
 const TRAY_MENU_LOGICAL: (f64, f64) = (186.0, 285.0);
 
 /// 推送给托盘面板的状态（头部运行态 + 两处勾选）
 #[derive(Clone, serde::Serialize)]
 struct TrayState {
-    visible: bool,
+    overlay_visible: bool,
     paused: bool,
+    notify_enabled: bool,
+    uia_enabled: bool,
 }
 
 /// 预建隐藏的托盘面板窗（setup 调用一次；show_tray_menu 容错路径也会调用）
@@ -1190,6 +574,25 @@ fn create_tray_menu_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindo
         .build()
 }
 
+/// 坐标均为物理像素，以图标所在显示器的原点和缩放为准。
+fn tray_position(
+    (left, top, width, height): (f64, f64, f64, f64),
+    (ix, iy, iw, ih): (f64, f64, f64, f64),
+    scale: f64,
+) -> PhysicalPosition<f64> {
+    let (pw, ph) = (TRAY_MENU_LOGICAL.0 * scale, TRAY_MENU_LOGICAL.1 * scale);
+    let gap = 8.0 * scale;
+    let x = ix + iw / 2.0 - pw;
+    let y = if iy + ih > top + height * 0.7 {
+        iy - ph - gap
+    } else {
+        iy + ih + gap
+    };
+    let x = x.clamp(left + gap, (left + width - pw - gap).max(left + gap));
+    let y = y.clamp(top + gap, (top + height - ph - gap).max(top + gap));
+    PhysicalPosition::new(x.round(), y.round())
+}
+
 /// 弹出托盘面板：任务栏在屏幕下半 → 面板弹到图标上方，否则下方；右缘对齐并 clamp 进显示器。
 /// 光标/图标矩形与 set_position 全程物理 px 直传，避免 DPI 换算错位。
 fn show_tray_menu(
@@ -1201,11 +604,23 @@ fn show_tray_menu(
         Some(w) => w,
         None => create_tray_menu_window(app)?, // 预建窗丢失时重建（容错）
     };
-    let scale = win.scale_factor()?.max(1.0);
-    let (pw, ph) = (TRAY_MENU_LOGICAL.0 * scale, TRAY_MENU_LOGICAL.1 * scale);
-    let (mw, mh) = match win.monitor_from_point(cursor.x, cursor.y)? {
-        Some(m) => (m.size().width as f64, m.size().height as f64),
-        None => (1920.0, 1080.0), // 取不到显示器时的兜底（极罕见）
+    let monitor = win
+        .monitor_from_point(cursor.x, cursor.y)?
+        .or(win.primary_monitor()?);
+    let (bounds, scale) = match monitor {
+        Some(m) => {
+            let (p, size) = (m.position(), m.size());
+            (
+                (
+                    p.x as f64,
+                    p.y as f64,
+                    size.width as f64,
+                    size.height as f64,
+                ),
+                m.scale_factor(),
+            )
+        }
+        None => ((0.0, 0.0, 1920.0, 1080.0), win.scale_factor()?),
     };
     // Rect 的 position/size 是枚举（Position/Size），取物理值参与计算
     let (ix, iy, iw, ih) = match (icon.position, icon.size) {
@@ -1215,25 +630,17 @@ fn show_tray_menu(
         // 非物理坐标（不应发生在 Windows）：退化为以光标为图标锚点
         _ => (cursor.x, cursor.y, 16.0 * scale, 16.0 * scale),
     };
-    let icon_cx = ix + iw / 2.0;
-    let taskbar_bottom = iy + ih > mh * 0.7;
-    let mut x = icon_cx - pw;
-    let mut y = if taskbar_bottom {
-        iy - ph - 8.0 * scale
-    } else {
-        iy + ih + 8.0 * scale
-    };
-    x = x.clamp(8.0, (mw - pw - 8.0).max(8.0));
-    y = y.clamp(8.0, (mh - ph - 8.0).max(8.0));
-    win.set_position(PhysicalPosition::new(x.round(), y.round()))?;
+    win.set_position(tray_position(bounds, (ix, iy, iw, ih), scale))?;
     // 打开前推送当前状态，面板头部与勾选态即时正确
     let cfg = app.state::<SharedState>().config.read().unwrap().clone();
     let _ = app.emit_to(
         "tray-menu",
         "tray:state",
         TrayState {
-            visible: cfg.overlay_visible,
+            overlay_visible: cfg.overlay_visible,
             paused: cfg.paused,
+            notify_enabled: cfg.notify_enabled,
+            uia_enabled: cfg.uia_enabled,
         },
     );
     win.show()?;
@@ -1296,10 +703,7 @@ pub fn run() {
     tauri::Builder::default()
         // 单实例（FR-4）：必须最先注册（官方要求），二次启动经 WM_COPYDATA 唤起首实例设置窗后自行退出
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(w) = app.get_webview_window("main") {
-                let _ = w.show();
-                let _ = w.set_focus();
-            }
+            let _ = show_main_window(app.clone(), None);
         }))
         .plugin(tauri_plugin_opener::init())
         // 开机自启（FR-3）：enable() 写 Run 项 `exe路径 --silent`，开机静默进托盘
@@ -1364,28 +768,21 @@ pub fn run() {
                 }
             }
 
-            let shared_config = Arc::new(RwLock::new(cfg));
-            let status_uia = Arc::new(Mutex::new(None::<StatusEvent>));
-            let status_notify = Arc::new(Mutex::new(None::<StatusEvent>));
-            let startup_warnings = Arc::new(Mutex::new(warning.into_iter().collect::<Vec<_>>()));
-            let geometry_dirty: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
-            let shortcut_map = Arc::new(RwLock::new(Vec::new()));
-            let shortcut_error = Arc::new(Mutex::new(None::<String>));
-            // 监听线程门阀（P0-3/P2-11）：初始值 = 暂停 || 通知通道停用，后续由 sync_all 维护
-            let notify_gate = {
-                let c = shared_config.read().unwrap();
-                Arc::new(AtomicBool::new(c.paused || !c.notify_enabled))
-            };
+            let (geometry_dirty, geometry_rx) = mpsc::sync_channel(1);
+            let (uia_wake, uia_rx) = mpsc::sync_channel(1);
+            let mut inbox = messages::Inbox::default();
+            inbox.configure(&cfg, now_millis());
             app.manage(SharedState {
-                config: shared_config.clone(),
-                status_uia: status_uia.clone(),
-                status_notify: status_notify.clone(),
-                startup_warnings,
-                geometry_dirty: geometry_dirty.clone(),
-                shortcut_map,
-                shortcut_error,
-                notify_gate: notify_gate.clone(),
-                watch_hits: Arc::new(Mutex::new(HashMap::new())),
+                notify_gate: Arc::new(AtomicBool::new(cfg.paused || !cfg.notify_enabled)),
+                config: RwLock::new(cfg),
+                inbox: Mutex::new(inbox),
+                status_uia: Mutex::new(None),
+                status_notify: Mutex::new(None),
+                startup_warnings: warning.into_iter().collect(),
+                geometry_dirty,
+                uia_wake,
+                shortcut_map: RwLock::new(Vec::new()),
+                shortcut_error: Mutex::new(None),
             });
 
             build_tray(app)?;
@@ -1397,19 +794,8 @@ pub fn run() {
             apply_shortcuts(&handle);
 
             let h = handle.clone();
-            let c = shared_config.clone();
-            let d = geometry_dirty;
-            thread::spawn(move || geometry_flush_loop(h, c, d));
-
-            thread::spawn(move || {
-                poll_loop(
-                    handle,
-                    shared_config,
-                    status_uia,
-                    status_notify,
-                    notify_gate,
-                )
-            });
+            thread::spawn(move || geometry_flush_loop(h, geometry_rx));
+            monitor::start(handle, uia_rx);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -1421,8 +807,9 @@ pub fn run() {
                 }
                 // 悬浮窗拖动/缩放 → 打脏标记，由 flush 线程防抖保存（P1-8）
                 WindowEvent::Moved(_) | WindowEvent::Resized(_) if window.label() == "overlay" => {
-                    let state = window.app_handle().state::<SharedState>();
-                    *state.geometry_dirty.lock().unwrap() = Some(Instant::now());
+                    if let Some(state) = window.app_handle().try_state::<SharedState>() {
+                        let _ = state.geometry_dirty.try_send(());
+                    }
                 }
                 // 托盘面板失焦即收起（点击面板外部关闭；Esc 走 tray_action dismiss）
                 WindowEvent::Focused(false) if window.label() == "tray-menu" => {
@@ -1458,132 +845,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fnv1a_hash_stable_and_discriminating() {
-        assert_eq!(fnv1a_hash("abc"), fnv1a_hash("abc"));
-        assert_ne!(fnv1a_hash("abc"), fnv1a_hash("abd"));
+    fn diagnostic_export_omits_user_input_and_free_text() {
+        let cfg = AppConfig {
+            watchlist: vec!["私密群名".into()],
+            ..Default::default()
+        };
+        let status = StatusSnapshot {
+            uia: Some(StatusEvent {
+                channel: Channel::Uia,
+                ok: false,
+                waiting: false,
+                detail: "私密消息内容".into(),
+            }),
+            notify: None,
+        };
+        let text = diagnostics_summary(&cfg, &status, true);
+        assert!(text.contains("关注词数 1"));
+        assert!(text.contains("会话列表通道 异常"));
+        assert!(!text.contains("私密"));
     }
 
     #[test]
-    fn take_emit_slot_window() {
-        let mut map = HashMap::new();
-        assert!(take_emit_slot(&mut map, "k", Channel::Notify));
-        // 同通道窗口内拒绝
-        assert!(!take_emit_slot(&mut map, "k", Channel::Notify));
-        // 不同 key 互不影响
-        assert!(take_emit_slot(&mut map, "other", Channel::Notify));
-    }
-
-    #[test]
-    fn take_emit_slot_cross_channel_suppression() {
-        // P1-10 回归：通知通道弹过 21s 后（已超同通道短窗），
-        // UIA 通道补报同一内容必须被跨通道长窗压制
-        let mut map = HashMap::new();
-        map.insert("k".to_string(), (now_millis() - 21_000, Channel::Notify));
-        // 同通道：已过 10s 短窗 → 允许再次上报（连发相同内容不被误吞）
-        assert!(take_emit_slot(&mut map, "k", Channel::Notify));
-        // 换个 key 重放同场景，验证跨通道压制
-        map.insert("k2".to_string(), (now_millis() - 21_000, Channel::Notify));
-        assert!(!take_emit_slot(&mut map, "k2", Channel::Uia));
-        // 跨通道超过长窗（10min）→ 放行（用户真的又收到一条相同消息）
-        map.insert("k3".to_string(), (now_millis() - 601_000, Channel::Notify));
-        assert!(take_emit_slot(&mut map, "k3", Channel::Uia));
-    }
-
-    #[test]
-    fn match_watch_cases() {
-        let wl = vec!["开黑小队".to_string()];
-        // 精确命中
-        assert_eq!(match_watch(&wl, "开黑小队").as_deref(), Some("开黑小队"));
-        // 子串：会话名包含关注词
-        assert_eq!(
-            match_watch(&wl, "[开黑小队]（五排）").as_deref(),
-            Some("开黑小队")
+    fn windows_use_real_monitor_origins() {
+        let offset = [(0, 0, 1920, 1080), (-1280, -720, 1280, 720)];
+        assert_eq!(clamp_to_virtual_desktop(-600, 50, &offset), (-600, -120));
+        let p = tray_position(
+            (-1920.0, -1080.0, 1920.0, 1080.0),
+            (-80.0, -48.0, 32.0, 32.0),
+            1.5,
         );
-        // 反向：关注词包含会话名（用户粘贴了带后缀的完整名）
-        assert_eq!(match_watch(&wl, "开黑").as_deref(), Some("开黑小队"));
-        // 不相关会话
-        assert_eq!(match_watch(&wl, "闲聊群"), None);
-        // P1-9 回归：关注词仅出现在消息预览中不再命中（匹配只针对会话名）
-        assert_eq!(match_watch(&["会议".to_string()], "摸鱼群"), None);
-        // 1 字符关注词不参与匹配
-        assert_eq!(match_watch(&["1".to_string()], "群123"), None);
-        // P2-7：英文大小写不敏感
-        let wl = vec!["Ranked Squad".to_string()];
-        assert_eq!(
-            match_watch(&wl, "ranked squad").as_deref(),
-            Some("Ranked Squad")
+        assert_eq!((p.x, p.y), (-343.0, -488.0));
+        let p = tray_position(
+            (1920.0, 300.0, 1280.0, 720.0),
+            (1920.0, 300.0, 16.0, 16.0),
+            1.0,
         );
-        assert_eq!(
-            match_watch(&wl, "RANKED SQUAD（5 排）").as_deref(),
-            Some("Ranked Squad")
-        );
-        // P2-7：「主词|别名」任一命中即算该条命中，返回整条目
-        let wl = vec!["开黑小队|黑店".to_string()];
-        assert_eq!(
-            match_watch(&wl, "黑店2群").as_deref(),
-            Some("开黑小队|黑店")
-        );
-        assert_eq!(
-            match_watch(&wl, "开黑小队").as_deref(),
-            Some("开黑小队|黑店")
-        );
-        // 别名里的 1 字符词不参与匹配，但主词仍可用
-        let wl = vec!["开黑小队|A".to_string()];
-        assert_eq!(match_watch(&wl, "开黑").as_deref(), Some("开黑小队|A"));
-        assert_eq!(match_watch(&wl, "A群"), None);
-        // 空关注列表 / 空会话名
-        assert_eq!(match_watch(&[], "任意"), None);
-        assert_eq!(match_watch(&wl, ""), None);
-    }
-
-    #[test]
-    fn split_sender_cases() {
-        assert_eq!(
-            split_sender("张三：你好"),
-            ("张三".to_string(), "你好".to_string())
-        );
-        assert_eq!(
-            split_sender("李四: hi"),
-            ("李四".to_string(), "hi".to_string())
-        );
-        // P3-9 回归：URL 不误拆出发送者
-        assert_eq!(
-            split_sender("https://example.com/a:b"),
-            (String::new(), "https://example.com/a:b".to_string())
-        );
-        // 纯数字前缀（时间）不误拆
-        assert_eq!(split_sender("20:01"), (String::new(), "20:01".to_string()));
-        // 无冒号原样返回
-        assert_eq!(split_sender("666"), (String::new(), "666".to_string()));
-        // 空发送者（冒号开头）不拆
-        assert_eq!(
-            split_sender("：正文"),
-            (String::new(), "：正文".to_string())
-        );
-    }
-
-    #[test]
-    fn backoff_ms_caps_at_30s() {
-        assert_eq!(backoff_ms(0), 1000);
-        assert_eq!(backoff_ms(1), 2000);
-        assert_eq!(backoff_ms(5), 30_000);
-        assert_eq!(backoff_ms(9), 30_000);
-    }
-
-    #[test]
-    fn backoff_poll_caps_at_10s_and_never_below_base() {
-        // P1-1：QQ 未运行时基础间隔 × 2^n 封顶 10s
-        assert_eq!(backoff_poll(1000, 0), 1000);
-        assert_eq!(backoff_poll(1000, 1), 2000);
-        assert_eq!(backoff_poll(1000, 2), 4000);
-        assert_eq!(backoff_poll(1000, 3), 8000);
-        assert_eq!(backoff_poll(1000, 4), 10_000); // 封顶（16000 → 10000）
-        assert_eq!(backoff_poll(1000, 99), 10_000);
-        // 基础间隔本身较大时不被拉低
-        assert_eq!(backoff_poll(5000, 0), 5000);
-        assert_eq!(backoff_poll(5000, 1), 10_000);
-        // 极小配置钳到 500 下限
-        assert_eq!(backoff_poll(100, 0), 500);
+        assert_eq!((p.x, p.y), (1928.0, 324.0));
     }
 
     #[test]

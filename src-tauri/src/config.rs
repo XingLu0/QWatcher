@@ -10,7 +10,7 @@ use tauri::{AppHandle, Manager};
 pub const CONFIG_VERSION: u32 = 2;
 
 /// 应用配置（本地 JSON，不上传不联网）
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
 pub struct AppConfig {
     /// 配置结构版本
@@ -83,6 +83,65 @@ impl Default for AppConfig {
     }
 }
 
+/// 设置页仅提交实际修改的字段。几何、锁定和暂停由专门的窗口命令维护，
+/// 不能被 600ms 前的表单快照回写。未知字段直接报错，便于发现两端定义漂移。
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+pub struct SettingsPatch {
+    watchlist: Option<Vec<String>>,
+    opacity: Option<f64>,
+    text_opacity: Option<f64>,
+    font_size: Option<u32>,
+    poll_interval_ms: Option<u64>,
+    max_messages: Option<usize>,
+    overlay_visible: Option<bool>,
+    shortcut_toggle_overlay: Option<String>,
+    shortcut_toggle_lock: Option<String>,
+    shortcut_toggle_pause: Option<String>,
+    auto_hide_seconds: Option<u32>,
+    notify_enabled: Option<bool>,
+    uia_enabled: Option<bool>,
+    performance_mode: Option<bool>,
+}
+
+impl AppConfig {
+    pub fn apply(&mut self, patch: SettingsPatch) {
+        macro_rules! assign {
+            ($($field:ident),+ $(,)?) => {
+                $(if let Some(value) = patch.$field {
+                    self.$field = value;
+                })+
+            };
+        }
+        assign!(
+            watchlist,
+            opacity,
+            text_opacity,
+            font_size,
+            poll_interval_ms,
+            max_messages,
+            overlay_visible,
+            shortcut_toggle_overlay,
+            shortcut_toggle_lock,
+            shortcut_toggle_pause,
+            auto_hide_seconds,
+            notify_enabled,
+            uia_enabled,
+            performance_mode,
+        );
+        self.normalize();
+    }
+
+    fn normalize(&mut self) {
+        self.opacity = self.opacity.clamp(0.0, 1.0);
+        self.text_opacity = self.text_opacity.clamp(0.0, 1.0);
+        self.font_size = self.font_size.clamp(10, 32);
+        self.poll_interval_ms = self.poll_interval_ms.clamp(500, 10_000);
+        self.max_messages = self.max_messages.clamp(1, 50);
+        self.auto_hide_seconds = self.auto_hide_seconds.min(300);
+    }
+}
+
 /// QWatcher 本地数据根目录（%APPDATA%/QWatcher）：
 /// 配置、诊断导出等落盘文件统一放这里（NFR-1 白名单）
 pub fn data_dir(app: &AppHandle) -> Result<PathBuf, String> {
@@ -118,7 +177,10 @@ pub fn load_with_warning(app: &AppHandle) -> (AppConfig, Option<String>) {
         return (AppConfig::default(), None);
     };
     match serde_json::from_str::<AppConfig>(&s) {
-        Ok(cfg) => (cfg, None),
+        Ok(mut cfg) => {
+            cfg.normalize();
+            (cfg, None)
+        }
         Err(e) => {
             let bak = backup_path(&path);
             let note = match fs::copy(&path, &bak) {
@@ -146,4 +208,38 @@ pub fn save(app: &AppHandle, cfg: &AppConfig) -> Result<(), String> {
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, s).map_err(|e| e.to_string())?;
     fs::rename(&tmp, &path).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn patch_preserves_tray_and_window_changes() {
+        let mut cfg = AppConfig {
+            paused: true,
+            overlay_locked: true,
+            overlay_visible: false,
+            overlay_x: Some(-450),
+            ..Default::default()
+        };
+        cfg.apply(serde_json::from_str(r#"{"opacity":0.4,"watchlist":["开黑"]}"#).unwrap());
+        assert_eq!(cfg.opacity, 0.4);
+        assert_eq!(cfg.watchlist, ["开黑"]);
+        assert!(cfg.paused && cfg.overlay_locked && !cfg.overlay_visible);
+        assert_eq!(cfg.overlay_x, Some(-450));
+        assert!(serde_json::from_str::<SettingsPatch>(r#"{"paused":false}"#).is_err());
+    }
+
+    #[test]
+    fn old_config_gets_defaults_and_bounds() {
+        let mut cfg: AppConfig = serde_json::from_str(
+            r#"{"max_messages":0,"font_size":100,"poll_interval_ms":1,"auto_hide_seconds":999,"text_opacity":-0.1}"#,
+        ).unwrap();
+        cfg.normalize();
+        assert_eq!((cfg.max_messages, cfg.font_size), (1, 32));
+        assert_eq!((cfg.poll_interval_ms, cfg.auto_hide_seconds), (500, 300));
+        assert_eq!(cfg.text_opacity, 0.0);
+        assert_eq!(cfg.opacity, 0.85);
+    }
 }

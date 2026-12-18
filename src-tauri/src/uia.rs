@@ -56,7 +56,6 @@ pub struct TextNode {
 }
 
 impl TextNode {
-    #[cfg(test)]
     fn simple(name: &str) -> Self {
         Self {
             name: name.to_string(),
@@ -84,6 +83,9 @@ fn find_descendant(
         return None;
     }
     for child in walker.get_children(ele).unwrap_or_default() {
+        if *budget <= 0 {
+            break;
+        }
         *budget -= 1;
         if pred(&child) {
             return Some(child);
@@ -113,23 +115,24 @@ fn collect_nodes(
 ) -> Vec<TextNode> {
     let mut out = Vec::new();
     for child in walker.get_children(ele).unwrap_or_default() {
-        let Ok(name) = child.get_name() else { continue };
-        if !name.is_empty() {
-            let classname = child.get_classname().unwrap_or_default();
-            let is_text = matches!(child.get_control_type(), Ok(ControlType::Text));
-            let meta = format!(
-                "{} {}",
-                classname,
-                child.get_automation_id().unwrap_or_default()
-            )
-            .to_lowercase();
-            if is_text || BADGE_CLASS_HINTS.iter().any(|h| meta.contains(h)) {
-                out.push(TextNode {
-                    name,
-                    classname,
-                    automation_id: child.get_automation_id().unwrap_or_default(),
-                    rect: element_rect(&child),
-                });
+        if let Ok(name) = child.get_name() {
+            if !name.is_empty() {
+                let is_text = matches!(child.get_control_type(), Ok(ControlType::Text));
+                // 只有数字候选需要角标元数据和矩形。普通文本省去多次跨进程 COM 调用。
+                if parse_badge(&name).is_some() {
+                    let classname = child.get_classname().unwrap_or_default();
+                    let automation_id = child.get_automation_id().unwrap_or_default();
+                    if is_text || badge_hint(&classname, &automation_id) {
+                        out.push(TextNode {
+                            name,
+                            classname,
+                            automation_id,
+                            rect: element_rect(&child),
+                        });
+                    }
+                } else if is_text {
+                    out.push(TextNode::simple(&name));
+                }
             }
         }
         if depth_left > 0 {
@@ -191,12 +194,16 @@ fn read_from_pane(uia: &UIAutomation, pane: &UIElement) -> Result<Vec<Conversati
 
     let mut result = Vec::new();
     for item in items {
-        let item_rect = element_rect(&item);
         // 项内 Text：群名/时间/发送者/预览（item→content→Text 共 2 层，留余量到 3）
         let nodes = collect_nodes(&walker, &item, 3);
         if nodes.is_empty() {
             continue;
         }
+        let item_rect = if nodes.last().is_some_and(|n| n.rect.is_some()) {
+            element_rect(&item)
+        } else {
+            None
+        };
         result.push(parse_item_nodes(&nodes, item_rect));
     }
     if result.is_empty() {
@@ -238,13 +245,18 @@ fn is_time_text(s: &str) -> bool {
     if t.is_empty() {
         return false;
     }
-    if t.len() <= 6 && t.contains(':') && t.chars().all(|c| c.is_ascii_digit() || c == ':') {
-        return true;
+    if let Some((h, m)) = t.split_once(':') {
+        return (1..=2).contains(&h.len())
+            && m.len() == 2
+            && h.bytes().chain(m.bytes()).all(|c| c.is_ascii_digit())
+            && h.parse::<u8>().is_ok_and(|h| h < 24)
+            && m.parse::<u8>().is_ok_and(|m| m < 60);
     }
-    let char_count = t.chars().count();
-    // 短标签才算时间："周五"/"周三"算；"下周一起"（4 字）与长句不算
-    (t.contains("昨天") || t.contains("今天") || t.contains("星期") || t.contains('周'))
-        && char_count <= 3
+    // 「周末」「下周一」「今天吗」都可能是正文，只接受完整时间标签。
+    matches!(t, "今天" | "昨天")
+        || t.strip_prefix('周')
+            .or_else(|| t.strip_prefix("星期"))
+            .is_some_and(|s| matches!(s, "一" | "二" | "三" | "四" | "五" | "六" | "日" | "天"))
 }
 
 /// 未读角标文本模式："3" / "99+" -> 未读数；其余返回 None（纯文本形态判断）
@@ -263,6 +275,11 @@ fn parse_badge(s: &str) -> Option<u32> {
     }
 }
 
+fn badge_hint(classname: &str, automation_id: &str) -> bool {
+    let meta = format!("{classname} {automation_id}").to_ascii_lowercase();
+    BADGE_CLASS_HINTS.iter().any(|h| meta.contains(h))
+}
+
 /// 判定会话项末尾节点是否为未读角标（四级判定，P0-1）：
 /// ① 文本本身必须像角标（"3"/"99+"），否则任何层级都不成立；
 /// ② 元数据：classname/automation_id 含已知角标特征（BADGE_CLASS_HINTS）；
@@ -271,8 +288,7 @@ fn parse_badge(s: &str) -> Option<u32> {
 ///    也不吞掉真实内容并把未读数记错（真机角标特征待导出 UI 树实证后收紧②）。
 fn classify_badge(node: &TextNode, item_rect: Option<(i32, i32, i32, i32)>) -> Option<u32> {
     let count = parse_badge(&node.name)?;
-    let meta = format!("{} {}", node.classname, node.automation_id).to_lowercase();
-    if BADGE_CLASS_HINTS.iter().any(|h| meta.contains(h)) {
+    if badge_hint(&node.classname, &node.automation_id) {
         return Some(count);
     }
     if let (Some((il, it_, ir, ib)), Some((nl, nt, nr, nb))) = (item_rect, node.rect) {
@@ -294,41 +310,37 @@ fn parse_item_nodes(
     nodes: &[TextNode],
     item_rect: Option<(i32, i32, i32, i32)>,
 ) -> ConversationItem {
-    let mut owned: Vec<TextNode> = nodes.to_vec();
-    let mut unread: Option<u32> = None;
-    if owned.len() > 1 {
-        if let Some(n) = classify_badge(owned.last().unwrap(), item_rect) {
-            unread = Some(n);
-            owned.pop();
-        }
-    }
-
-    let texts: Vec<String> = owned.iter().map(|t| t.name.clone()).collect();
-    let chat_name = texts.first().cloned().unwrap_or_default();
+    let unread = nodes
+        .last()
+        .filter(|_| nodes.len() > 1)
+        .and_then(|n| classify_badge(n, item_rect));
+    let end = nodes.len() - usize::from(unread.is_some());
+    let texts: Vec<&str> = nodes[..end].iter().map(|t| t.name.as_str()).collect();
+    let chat_name = texts.first().copied().unwrap_or_default().to_owned();
     let mut time = String::new();
     let mut sender = String::new();
 
     // texts[1..]：先跳过时间，再找发送者（首个以冒号结尾且较短的文本），其余为预览
-    let rest = if texts.len() > 1 && is_time_text(&texts[1]) {
+    let rest = if texts.len() > 1 && is_time_text(texts[1]) {
         time = texts[1].trim().to_string();
         &texts[2..]
     } else {
-        &texts[1..]
+        texts.get(1..).unwrap_or_default()
     };
 
-    let sender_idx = rest.iter().position(|t| {
-        let trimmed = t.trim_end();
-        let ends_colon = trimmed.ends_with('：') || trimmed.ends_with(':');
-        ends_colon && trimmed.chars().count() <= 30
-    });
-
-    let preview_parts: Vec<&str> = match sender_idx {
-        Some(i) => {
-            sender = rest[i].trim_end_matches(['：', ':']).to_string();
-            rest[i + 1..].iter().map(|s| s.as_str()).collect()
+    // 正文中间的「备注：」以及只有一个「收到：」都不能吞掉前文或整条消息。
+    let mut preview_parts = rest;
+    if let [prefix, tail @ ..] = rest {
+        let name = prefix.trim().trim_end_matches(['：', ':']).trim();
+        if !tail.is_empty()
+            && prefix.trim_end().ends_with(['：', ':'])
+            && !name.is_empty()
+            && name.chars().count() <= 30
+        {
+            sender = name.into();
+            preview_parts = tail;
         }
-        None => rest.iter().map(|s| s.as_str()).collect(),
-    };
+    }
 
     ConversationItem {
         chat_name,
@@ -356,58 +368,34 @@ struct NodeInfo {
     name: String,
 }
 
-/// 导出无障碍树 JSON（调试用）。
-/// 范围：仅 QQ 主窗口子树（cap 3000 节点）；
-/// 找不到 QQ 时只输出顶层窗口摘要 + 提示，避免导出整个桌面。
+/// 普通诊断只返回已知结构的数量，不采集节点名称、窗口标题或其他程序的信息。
+pub fn pane_summary() -> Result<usize, String> {
+    let uia = UIAutomation::new().map_err(|e| e.to_string())?;
+    let walker = uia.get_control_view_walker().map_err(|e| e.to_string())?;
+    let pane = discover(&uia)?;
+    Ok(walker
+        .get_children(&pane)
+        .unwrap_or_default()
+        .iter()
+        .filter(|n| is_recent_contact(n))
+        .count())
+}
+
+/// 完整 UI 树仅供用户在诊断页主动预览，找不到 QQ 时直接报错。
 pub fn dump_tree(max_depth: usize, max_children: usize) -> Result<String, String> {
     let uia = UIAutomation::new().map_err(|e| e.to_string())?;
     let walker = uia.get_control_view_walker().map_err(|e| e.to_string())?;
-
-    match find_qq_window(&uia, &walker) {
-        Ok(win) => {
-            let mut out = Vec::new();
-            let mut visited = 0usize;
-            walk_dump(
-                &walker,
-                &win,
-                0,
-                max_depth,
-                max_children,
-                &mut visited,
-                &mut out,
-            );
-            serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
-        }
-        Err(e) => {
-            // 未找到 QQ：只列顶层窗口摘要，帮助确认 QQ 窗口是否暴露
-            let root = uia.get_root_element().map_err(|e| e.to_string())?;
-            let mut out = Vec::new();
-            for w in walker
-                .get_children(&root)
-                .unwrap_or_default()
-                .into_iter()
-                .take(40)
-            {
-                out.push(NodeInfo {
-                    depth: 0,
-                    control_type: w
-                        .get_control_type()
-                        .map(|t| format!("{t:?}"))
-                        .unwrap_or_default(),
-                    classname: w.get_classname().unwrap_or_default(),
-                    name: w.get_name().unwrap_or_default(),
-                });
-            }
-            let mut obj = serde_json::Map::new();
-            obj.insert("error".into(), serde_json::json!(e));
-            obj.insert(
-                "hint".into(),
-                serde_json::json!("未找到 QQ 主窗口，以下为当前顶层窗口摘要（classname/name）"),
-            );
-            obj.insert("windows".into(), serde_json::json!(out));
-            serde_json::to_string_pretty(&obj).map_err(|e| e.to_string())
-        }
-    }
+    let win = find_qq_window(&uia, &walker)?;
+    let mut out = Vec::new();
+    walk_dump(
+        &walker,
+        &win,
+        0,
+        max_depth.min(20),
+        max_children.min(60),
+        &mut out,
+    );
+    serde_json::to_string_pretty(&out).map_err(|e| e.to_string())
 }
 
 fn walk_dump(
@@ -416,13 +404,11 @@ fn walk_dump(
     depth: usize,
     max_depth: usize,
     max_children: usize,
-    visited: &mut usize,
     out: &mut Vec<NodeInfo>,
 ) {
-    if depth > max_depth || *visited > 3000 {
+    if out.len() >= 3000 {
         return;
     }
-    *visited += 1;
     out.push(NodeInfo {
         depth,
         control_type: ele
@@ -432,17 +418,12 @@ fn walk_dump(
         classname: ele.get_classname().unwrap_or_default(),
         name: ele.get_name().unwrap_or_default(),
     });
+    if depth >= max_depth || out.len() >= 3000 {
+        return;
+    }
     let children = walker.get_children(ele).unwrap_or_default();
     for child in children.into_iter().take(max_children) {
-        walk_dump(
-            walker,
-            &child,
-            depth + 1,
-            max_depth,
-            max_children,
-            visited,
-            out,
-        );
+        walk_dump(walker, &child, depth + 1, max_depth, max_children, out);
     }
 }
 
@@ -546,6 +527,17 @@ mod tests {
         assert_eq!(item.sender, "");
         assert_eq!(item.preview, "在吗");
         assert_eq!(item.time, "");
+    }
+
+    #[test]
+    fn ordinary_short_text_does_not_disappear() {
+        for text in ["周末", "下周一", "今天吗", "99:80", "收到：", ":", "3:2"] {
+            let nodes = [TextNode::simple("好友"), TextNode::simple(text)];
+            assert_eq!(parse_item_nodes(&nodes, None).preview, text);
+        }
+        let parts = ["好友", "昨天", "这里", "备注：", "保留"];
+        let item = parse_item_nodes(&parts.map(TextNode::simple), None);
+        assert_eq!(item.preview, "这里备注：保留");
     }
 
     #[test]
