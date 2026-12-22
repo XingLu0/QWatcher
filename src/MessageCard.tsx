@@ -11,6 +11,16 @@ export function chatColor(name: string): string {
   return CHAT_COLORS[h % CHAT_COLORS.length];
 }
 
+// 提醒、最近消息、关注列表用相同的会话颜色，不读取 QQ 头像。
+export function ChatMark({ name }: { name: string }) {
+  const first = name.trim()[Symbol.iterator]().next().value;
+  return (
+    <span className="monogram" aria-hidden="true" style={{ color: chatColor(name) }}>
+      <span>{first ?? "?"}</span>
+    </span>
+  );
+}
+
 const clock = new Intl.DateTimeFormat("zh-CN", { hour: "2-digit", minute: "2-digit" });
 export function messageTime(at: number) {
   return clock.format(at);

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { Conv, SettingsPatch } from "./types";
+import { ChatMark } from "./MessageCard";
 import { invalidKeywords, watchEntries } from "./settingsModel";
 
 export function WatchSettings({
@@ -55,9 +56,14 @@ export function WatchSettings({
   const scan = async () => {
     setScanErr("");
     setScanning(true);
-    setEditing(false);
     try {
-      setConvs(await invoke<Conv[]>("scan_conversations"));
+      const result = await invoke<Conv[]>("scan_conversations");
+      if (!result.length) {
+        setScanErr("未读到会话，请打开 QQ 的会话列表后重试。");
+        return;
+      }
+      setConvs(result);
+      setEditing(false);
       setFilter("");
     } catch (err) {
       setConvs(null);
@@ -84,16 +90,30 @@ export function WatchSettings({
             {editing ? "完成" : "编辑"}
           </button>
           <button
+            className={convs ? "" : "primary"}
             disabled={scanning}
             onClick={() => {
               if (convs) setConvs(null);
               else void scan();
             }}
           >
+            {!scanning && !convs && (
+              <svg className="line-icon" width="16" height="16" viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M3 8h10M8 3v10" />
+              </svg>
+            )}
             {scanning ? "扫描中…" : convs ? "关闭扫描结果" : "从 QQ 添加"}
           </button>
         </div>
       </div>
+      <span className="sr-only" role="status">
+        {scanning ? "正在读取 QQ 会话" : visible ? `找到 ${visible.length} 个会话` : ""}
+      </span>
+      {scanErr && (
+        <div className="error" role="alert">
+          {scanErr}
+        </div>
+      )}
       {editing && (
         <>
           <textarea
@@ -117,43 +137,44 @@ export function WatchSettings({
       )}
       {!editing &&
         !convs &&
-        !scanning &&
         (entries.length > 0 ? (
           <>
             <div className="list-key">
               <span>会话或关键词</span>
               <span>近 24 小时提醒</span>
             </div>
-            {entries.map((k) => (
-              <div className="setting-row" key={k}>
-                <span>{k.split("|").join(" / ")}</span>
-                <span className="hit-count">{hits.get(k) ?? 0} 次</span>
-              </div>
-            ))}
+            {entries.map((k) => {
+              const [name = k, ...otherNames] = k
+                .split("|")
+                .map((s) => s.trim())
+                .filter(Boolean);
+              return (
+                <div className="setting-row watch-row" key={k}>
+                  <ChatMark name={name} />
+                  <span className="watch-name">
+                    {name}
+                    {otherNames.length > 0 && <small>{otherNames.join("、")}</small>}
+                  </span>
+                  <span className="hit-count">{hits.get(k) ?? 0} 次</span>
+                </div>
+              );
+            })}
           </>
         ) : (
           <p className="hint">点击「编辑」输入关键词，或从 QQ 会话列表添加。</p>
         ))}
-      {scanErr && (
-        <div className="error" role="alert">
-          {scanErr}
-        </div>
-      )}
-
       {convs && (
         <>
-          {convs.length > 0 && (
-            <input
-              className="conv-filter"
-              type="search"
-              placeholder={`搜索 ${convs.length} 个会话`}
-              aria-label="按会话名称筛选"
-              value={filter}
-              onChange={(e) => setFilter(e.target.value)}
-            />
-          )}
+          <input
+            className="conv-filter"
+            type="search"
+            placeholder={`搜索 ${convs.length} 个会话`}
+            aria-label="按会话名称筛选"
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+          />
           {!visible?.length ? (
-            <p className="hint">{convs.length ? "没有匹配的会话" : "未读到任何会话"}</p>
+            <p className="hint">没有匹配的会话</p>
           ) : (
             <div className="conv-list">
               {visible.map((c, i) => {
@@ -167,6 +188,7 @@ export function WatchSettings({
                     disabled={added || tooShort}
                     onClick={() => update([...watchEntries(text), name].join("\n"), true)}
                   >
+                    <ChatMark name={name} />
                     <span className="conv-name">{name}</span>
                     <span className="conv-raw">
                       {c.sender ? c.sender + "：" : ""}

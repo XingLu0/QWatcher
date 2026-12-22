@@ -38,7 +38,9 @@ export function NumberField({ label, value, min, max, step = 1, suffix, slider, 
           max={max}
           step={step}
           value={value}
+          style={{ backgroundSize: `${((value - min) / (max - min)) * 100}% 4px` }}
           aria-label={label}
+          aria-valuetext={suffix ? `${value} ${suffix}` : undefined}
           onChange={(e) => onChange(Number(e.target.value))}
         />
       )}

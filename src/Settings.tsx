@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import Logo from "./Logo";
-import { MessageCard, messageStyle } from "./MessageCard";
+import { OverlaySettings } from "./OverlaySettings";
 import { NumberField } from "./NumberField";
 import { SettingsNav, Chevron, type PageId } from "./SettingsNav";
 import { Overview, useRecentMessages } from "./Overview";
@@ -13,8 +13,6 @@ import { Diagnostics } from "./Diagnostics";
 import { useSettings } from "./useSettings";
 import { useChannelStatus } from "./useChannelStatus";
 import { channelState } from "./settingsModel";
-
-const example = { id: 0, chat: "开黑小队", sender: "小北", text: "人齐了，下一局一起？", at: Date.now() };
 
 export default function Settings() {
   const { cfg, loadError, patch, saveState, saveError, retry, shortcutErr, action, actionError, setActionError } =
@@ -38,6 +36,17 @@ export default function Settings() {
     };
   }, []);
 
+  const previous = useRef<PageId>(page);
+  const content = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    const from = previous.current;
+    previous.current = page;
+    if (from === page) return;
+    const main = content.current;
+    if (page === "settings") main?.querySelector<HTMLButtonElement>(`[data-subpage="${from}"]`)?.focus();
+    else main?.querySelector<HTMLButtonElement>(".subpage button")?.focus();
+  }, [page]);
+
   if (!cfg)
     return (
       <div className="settings loading">
@@ -60,6 +69,11 @@ export default function Settings() {
   const subpages = { shortcuts: "快捷键", diagnostics: "诊断与调试", about: "关于" };
   const subpage = page === "shortcuts" || page === "diagnostics" || page === "about" ? subpages[page] : null;
   const showControls = page === "overview" || page === "overlay";
+  const saveNote = (
+    <div className="save-note" role="status">
+      {saveState === "saved" ? "已自动保存" : saveState === "saving" ? "正在保存…" : ""}
+    </div>
+  );
 
   return (
     <div className="settings">
@@ -70,7 +84,14 @@ export default function Settings() {
         select={setPage}
         onPause={() => action("set_paused", { paused: !cfg.paused })}
       />
-      <main className="content" key={page}>
+      <main
+        className="content"
+        ref={content}
+        key={page}
+        onKeyDown={(e) => {
+          if (subpage && e.key === "Escape" && !e.defaultPrevented) setPage("settings");
+        }}
+      >
         <div className="content-inner">
           {saveState === "failed" && (
             <section className="warning" role="alert">
@@ -114,75 +135,7 @@ export default function Settings() {
           )}
           {page === "watch" && <WatchSettings entries={cfg.watchlist} patch={patch} />}
           {page === "overlay" && (
-            <section>
-              <div className="section-head">
-                <h1>悬浮窗预览</h1>
-                <button className="plain" onClick={() => action("reset_overlay_geometry")} title="移回主屏幕">
-                  重置位置
-                </button>
-              </div>
-              <div className={"appearance-sample" + (cfg.performance_mode ? " perf" : "")} style={messageStyle(cfg)}>
-                <MessageCard message={example} />
-              </div>
-              <NumberField
-                slider
-                label="背景不透明度"
-                value={Math.round(cfg.opacity * 100)}
-                min={0}
-                max={100}
-                step={5}
-                suffix="%"
-                onChange={(v) => patch({ opacity: v / 100 })}
-              />
-              <NumberField
-                slider
-                label="文字不透明度"
-                value={Math.round(cfg.text_opacity * 100)}
-                min={0}
-                max={100}
-                step={5}
-                suffix="%"
-                onChange={(v) => patch({ text_opacity: v / 100 })}
-              />
-              <NumberField
-                slider
-                label="字号"
-                value={cfg.font_size}
-                min={10}
-                max={32}
-                step={1}
-                suffix="px"
-                onChange={(v) => patch({ font_size: v })}
-              />
-              <NumberField
-                label="最多显示条数"
-                value={cfg.max_messages}
-                min={1}
-                max={50}
-                suffix="条"
-                onChange={(v) => patch({ max_messages: v })}
-              />
-
-              <NumberField
-                label="自动隐藏"
-                value={cfg.auto_hide_seconds}
-                min={0}
-                max={300}
-                suffix="秒"
-                hint="仅锁定时生效，0 秒为常驻"
-                onChange={(v) => patch({ auto_hide_seconds: v })}
-              />
-              <label className="setting-row">
-                <span>
-                  性能模式 <small>关闭背景模糊</small>
-                </span>
-                <input
-                  type="checkbox"
-                  checked={cfg.performance_mode}
-                  onChange={(e) => patch({ performance_mode: e.target.checked })}
-                />
-              </label>
-            </section>
+            <OverlaySettings cfg={cfg} patch={patch} reset={() => action("reset_overlay_geometry")} />
           )}
           {page === "settings" && (
             <>
@@ -192,12 +145,13 @@ export default function Settings() {
                 </div>
                 {channels.map(({ key, label, state }) => (
                   <label className="setting-row" key={key}>
-                    <span>
+                    <span className="channel-name">
                       {label}
-                      <small className={"health " + state.variant} title={state.detail}>
-                        {state.label}
-                      </small>
                       {state.variant === "bad" && <span className="error">{state.detail}</span>}
+                    </span>
+                    <span className="health" title={state.detail}>
+                      <span className={"status-dot " + state.variant} />
+                      {state.label}
                     </span>
                     <input
                       type="checkbox"
@@ -236,15 +190,15 @@ export default function Settings() {
                     }}
                   />
                 </label>
-                <button className="setting-row" onClick={() => setPage("shortcuts")}>
+                <button className="setting-row" data-subpage="shortcuts" onClick={() => setPage("shortcuts")}>
                   <span>快捷键{shortcutErr && <small className="error">部分未生效</small>}</span>
                   <Chevron />
                 </button>
-                <button className="setting-row" onClick={() => setPage("diagnostics")}>
+                <button className="setting-row" data-subpage="diagnostics" onClick={() => setPage("diagnostics")}>
                   诊断与调试
                   <Chevron />
                 </button>
-                <button className="setting-row" onClick={() => setPage("about")}>
+                <button className="setting-row" data-subpage="about" onClick={() => setPage("about")}>
                   <span>关于 QWatcher {version && <small>v{version}</small>}</span>
                   <Chevron />
                 </button>
@@ -276,17 +230,16 @@ export default function Settings() {
               锁定穿透
               <input type="checkbox" checked={cfg.overlay_locked} onChange={toggleLock} />
             </label>
+            {page === "overlay" && saveNote}
             {page === "overview" && cfg.watchlist.length > 0 && (
               <button className="plain" onClick={() => setPage("watch")}>
-                已关注 {cfg.watchlist.length} 项 <Chevron />
+                <span>已关注 {cfg.watchlist.length} 项</span> <Chevron />
               </button>
             )}
           </div>
         </footer>
       )}
-      <div className="save-note" role="status">
-        {saveState === "saved" ? "已自动保存" : saveState === "saving" ? "正在保存…" : ""}
-      </div>
+      {page !== "overlay" && saveNote}
     </div>
   );
 }

@@ -26,14 +26,23 @@ QWatcher 通过 Windows 系统通知和无障碍接口（UI Automation）只读�
 
 ## 运行展示
 
-以下是 v0.6.0 的前端截图，会话名和消息使用示例数据。
+以下截图来自 `master` 开发版，使用示例会话和消息。当前下载的 [v0.6.0](https://github.com/XingLu0/QWatcher/tree/QWatcher-v0.6.0#运行展示) 尚未包含长消息展开和昼夜背景切换。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/messages-dark.png" />
   <img src="screenshots/messages-light.png" width="800" alt="消息页显示最近五条提醒、监听状态和悬浮窗开关" />
 </picture>
 
-[浅色界面](screenshots/messages-light.png) · [深色界面](screenshots/messages-dark.png) · [关注列表](screenshots/watchlist.png) · [悬浮窗预览](screenshots/appearance.png)
+[浅色界面](screenshots/messages-light.png) · [深色界面](screenshots/messages-dark.png) · [展开长消息](screenshots/messages-expanded.png) · [关注列表](screenshots/watchlist.png)
+
+调整悬浮窗的字号和透明度时，可以切换白天或夜间背景，查看消息在不同明暗环境下的可读性。背景只用于预览。
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="screenshots/appearance-dark.png" />
+  <img src="screenshots/appearance.png" width="800" alt="悬浮窗设置与消息预览并排显示" />
+</picture>
+
+[白天预览](screenshots/appearance.png) · [夜间预览](screenshots/appearance-dark.png) · [窄窗口布局](screenshots/appearance-narrow.png)
 
 | 悬浮窗（解锁时） | 托盘菜单 |
 |:---:|:---:|
