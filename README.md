@@ -9,24 +9,24 @@ QWatcher 在游戏上方显示你关注的 QQ 群和好友消息。锁定悬浮�
 [![CI](https://github.com/XingLu0/QWatcher/actions/workflows/ci.yml/badge.svg)](https://github.com/XingLu0/QWatcher/actions/workflows/ci.yml)
 [![License](https://img.shields.io/badge/license-MIT-blue)](#license)
 
-## 下载 v0.6.0
+## 下载 v0.6.1
 
 适用于 Windows 10 / 11 x64。升级前请在托盘菜单中退出正在运行的 QWatcher。
 
 | 下载 | 使用方式 |
 |---|---|
-| [Windows 安装包](https://github.com/XingLu0/QWatcher/releases/download/QWatcher-v0.6.0/QWatcher_0.6.0_x64-setup.exe) | 运行安装向导，适合长期使用 |
-| [免安装版](https://github.com/XingLu0/QWatcher/releases/download/QWatcher-v0.6.0/qwatcher.exe) | 将单个 EXE 保存到固定目录，双击运行 |
+| [Windows 安装包](https://github.com/XingLu0/QWatcher/releases/download/QWatcher-v0.6.1/QWatcher_0.6.1_x64-setup.exe) | 运行安装向导，适合长期使用 |
+| [免安装版](https://github.com/XingLu0/QWatcher/releases/download/QWatcher-v0.6.1/qwatcher.exe) | 将单个 EXE 保存到固定目录，双击运行 |
 
 两个版本共用 `%APPDATA%\QWatcher\config.json`。首次运行需要 Microsoft Edge WebView2 运行时。
 
-[更新说明](https://github.com/XingLu0/QWatcher/releases/tag/QWatcher-v0.6.0) · [SHA-256 校验值](https://github.com/XingLu0/QWatcher/releases/download/QWatcher-v0.6.0/SHA256SUMS.txt) · [全部版本](https://github.com/XingLu0/QWatcher/releases)
+[更新说明](https://github.com/XingLu0/QWatcher/releases/tag/QWatcher-v0.6.1) · [SHA-256 校验值](https://github.com/XingLu0/QWatcher/releases/download/QWatcher-v0.6.1/SHA256SUMS.txt) · [全部版本](https://github.com/XingLu0/QWatcher/releases)
 
 QWatcher 通过 Windows 系统通知和无障碍接口（UI Automation）只读获取消息，不注入 QQ 进程、不 Hook、不上传聊天内容。
 
 ## 运行展示
 
-以下截图来自 `master` 开发版，使用示例会话和消息。当前下载的 [v0.6.0](https://github.com/XingLu0/QWatcher/tree/QWatcher-v0.6.0#运行展示) 尚未包含长消息展开和昼夜背景切换。
+以下是 v0.6.1 的界面截图，使用示例会话和消息。主窗口中显示不全的消息可展开查看，保留原文换行。
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="screenshots/messages-dark.png" />
